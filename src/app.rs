@@ -1,0 +1,1694 @@
+//! Screens, buttons to actions, sounds and saving.
+//!
+//! R36S controls while fishing: pull the left stick back and flick it forward
+//! to cast (its sideways lean aims), or hold A for the power gauge and let go;
+//! A turns the reel, holding A or pulling R2 winds steadily; during a fight
+//! ←/→ (or L1/R1) keep the needle in the green; B brings the rig home; X opens
+//! the fish book, Y the tackle shop, Start pauses.
+
+use crate::art;
+use crate::cast::{Caster, Hands};
+use crate::draw;
+use crate::fish::{self, Period, Species};
+use crate::gear::{self, Slot, SLOTS};
+use crate::gfx::{self, ease_back, ease_out, fade, mix, rgb, shade, Align};
+use crate::input::{Button, Controls};
+use crate::proj::Camera;
+use crate::save::Save;
+use crate::scene::{self, Spot, SPOTS};
+use crate::sim::{Event, Haul, Rig, Sim, State};
+use crate::sky;
+use crate::sound::{Sfx, Sounds, Tune};
+use crate::text::{self, tr};
+use raylib_sys::Color;
+
+const INK: Color = rgb(0x102532);
+const CREAM: Color = rgb(0xf3dfad);
+const GOLD: Color = rgb(0xf9b83c);
+const DARKWOOD: Color = rgb(0x53391f);
+const PANEL: Color = rgb(0x2a2319);
+const GREEN: Color = rgb(0x88dc2d);
+const RED: Color = rgb(0xe85137);
+const MUTED: Color = rgb(0xa89878);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Title,
+    Spots,
+    Fishing,
+    Book,
+    Tackle,
+}
+
+/// The fish book's open page and its animation.
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    pub index: usize,
+    /// Seconds since it opened (or, closing, a negative countdown).
+    pub t: f32,
+    pub closing: bool,
+    /// Which tab: record, habits, notes.
+    pub tab: usize,
+    pub tab_t: f32,
+    /// Where it opened from, for the zoom.
+    pub from: (f32, f32, f32, f32),
+    /// The direction of the last flip to a neighbour (-1, 0, 1), for the slide.
+    pub flip: f32,
+    pub flip_t: f32,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub t: f32,
+    pub color: Color,
+}
+
+pub struct App {
+    pub screen: Screen,
+    /// Where B returns to from the book or the shop.
+    back_to: Screen,
+    pub save: Save,
+    pub sim: Sim,
+    pub caster: Caster,
+    pub time: f32,
+    /// The hour of day at the spot.
+    pub hour: f32,
+    pub menu: usize,
+    pub paused: Option<usize>,
+    pub spot_sel: usize,
+    pub book_spot: Spot,
+    pub book_sel: usize,
+    pub book_scroll: f32,
+    pub page: Option<Page>,
+    pub shop_slot: usize,
+    pub shop_sel: usize,
+    pub shop_scroll: f32,
+    pub toast: Option<Toast>,
+    /// The catch card: (new species, new record, coins earned).
+    pub card: Option<(bool, bool, u32)>,
+    pub shake: f32,
+    reel_held: f32,
+    /// A was used for something else and must be let go before it charges a cast.
+    a_block: bool,
+    pub sounds: Option<Sounds>,
+    pub autopilot: bool,
+    /// Drawing the Store cover: the title's scene and logo without the menu.
+    pub poster: bool,
+    auto_t: f32,
+    seconds: f32,
+}
+
+fn rig_from(save: &Save) -> Rig {
+    let starter = Rig::starter();
+    let rod = save.equipped("rod").and_then(gear::rod).unwrap_or(starter.rod);
+    let reel = save.equipped("reel").and_then(gear::reel).filter(|r| gear::reel_fits(rod, r));
+    let lure = save.equipped("lure").and_then(gear::lure).filter(|l| gear::lure_fits(rod, l));
+    let line = save.equipped("line").and_then(gear::line).unwrap_or(starter.line);
+    let reel = reel
+        .or_else(|| gear::REELS.iter().find(|r| save.owns(r.id) && gear::reel_fits(rod, r)))
+        .unwrap_or(starter.reel);
+    let lure = lure
+        .or_else(|| gear::LURES.iter().find(|l| save.owns(l.id) && gear::lure_fits(rod, l)))
+        .unwrap_or(starter.lure);
+    if !gear::reel_fits(rod, reel) || !gear::lure_fits(rod, lure) {
+        return starter;
+    }
+    Rig { rod, reel, line, lure }
+}
+
+impl App {
+    pub fn new(mut save: Save, sounds: Option<Sounds>) -> App {
+        let english = match save.lang.as_str() {
+            "en" => true,
+            "zh" => false,
+            _ => std::env::var("GIZLET_LANG").is_ok_and(|l| l.starts_with("en")),
+        };
+        text::set_english(english);
+        for id in gear::STARTER {
+            if !save.owns(id) {
+                save.owned.push(id.to_string());
+            }
+        }
+        for (slot, id) in SLOTS.iter().zip(gear::STARTER) {
+            if save.equipped(slot.key()).is_none() {
+                save.equipped.insert(slot.key().to_string(), id.to_string());
+            }
+        }
+        if std::env::var("FISHON_RICH").is_ok_and(|v| v == "1") {
+            save.coins = save.coins.max(99_999);
+        }
+        let spot = Spot::from_index(save.spot);
+        let seed =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_millis() as u64);
+        let sim = Sim::new(spot, rig_from(&save), seed);
+        App {
+            screen: Screen::Title,
+            back_to: Screen::Title,
+            save,
+            sim,
+            caster: Caster::new(),
+            time: 0.0,
+            hour: 6.0,
+            menu: 0,
+            paused: None,
+            spot_sel: spot.index() as usize,
+            book_spot: spot,
+            book_sel: 0,
+            book_scroll: 0.0,
+            page: None,
+            shop_slot: 0,
+            shop_sel: 0,
+            shop_scroll: 0.0,
+            toast: None,
+            card: None,
+            shake: 0.0,
+            reel_held: 0.0,
+            a_block: false,
+            sounds,
+            autopilot: false,
+            poster: false,
+            auto_t: 0.0,
+            seconds: 0.0,
+        }
+    }
+
+    fn sfx(&self, s: Sfx) {
+        if let Some(sounds) = &self.sounds {
+            sounds.play(s);
+        }
+    }
+
+    fn toast(&mut self, text: impl Into<String>, color: Color) {
+        self.toast = Some(Toast { text: text.into(), t: 0.0, color });
+    }
+
+    pub fn light(&self) -> sky::Light {
+        let (cloud, wind) = sky::weather(self.seconds, self.save.day);
+        sky::light(self.hour, cloud, sky::wind_level(wind))
+    }
+
+    pub fn go(&mut self, screen: Screen) {
+        if matches!(screen, Screen::Book | Screen::Tackle) && !matches!(self.screen, Screen::Book | Screen::Tackle) {
+            self.back_to = self.screen;
+        }
+        if screen == Screen::Book {
+            self.page = None;
+        }
+        self.screen = screen;
+        self.menu = 0;
+        self.caster.reset();
+    }
+
+    fn set_lang(&mut self, english: bool) {
+        text::set_english(english);
+        self.save.lang = if english { "en" } else { "zh" }.to_string();
+        self.save.store();
+    }
+
+    pub fn start_fishing(&mut self, spot: Spot) {
+        self.save.spot = spot.index();
+        self.save.day += 1;
+        self.save.store();
+        self.sim = Sim::new(spot, rig_from(&self.save), self.save.day as u64 * 7919 + spot.index() as u64);
+        self.hour = 5.75;
+        self.seconds = 0.0;
+        self.card = None;
+        self.paused = None;
+        self.go(Screen::Fishing);
+    }
+
+    pub fn update(&mut self, dt: f32, c: &mut Controls) {
+        self.time += dt;
+        self.shake = (self.shake - dt * 2.5).max(0.0);
+        if let Some(t) = &mut self.toast {
+            t.t += dt;
+            if t.t > 2.4 {
+                self.toast = None;
+            }
+        }
+        c.stick_steers = self.screen != Screen::Fishing || self.paused.is_some();
+        match self.screen {
+            Screen::Title => self.title(dt, c),
+            Screen::Spots => self.spots(c),
+            Screen::Fishing => self.fishing(dt, c),
+            Screen::Book => self.book(dt, c),
+            Screen::Tackle => self.tackle(c),
+        }
+        if self.screen != Screen::Fishing && self.screen != Screen::Title {
+            // The world keeps its clock while the book or shop is open.
+            self.hour += dt / sky::HOUR_SECONDS * 0.25;
+        }
+        let tune = match (self.screen, self.sim.state) {
+            (Screen::Fishing, State::Fight) if self.paused.is_none() => Some(Tune::Fight),
+            _ => Some(Tune::Calm),
+        };
+        if let Some(s) = &mut self.sounds {
+            s.music(tune, dt);
+        }
+    }
+
+    // ---- Title and spots -------------------------------------------------------------
+
+    fn title_items() -> [&'static str; 4] {
+        [tr("开始钓鱼", "Go Fishing"), tr("鱼类图鉴", "Fish Book"), tr("渔具店", "Tackle Shop"), tr("English", "中文")]
+    }
+
+    fn title(&mut self, dt: f32, c: &Controls) {
+        self.hour = 5.5 + (self.time * 0.08) % 18.0;
+        self.seconds += dt;
+        let n = 4;
+        if c.nav(Button::Down) {
+            self.menu = (self.menu + 1) % n;
+            self.sfx(Sfx::Click);
+        }
+        if c.nav(Button::Up) {
+            self.menu = (self.menu + n - 1) % n;
+            self.sfx(Sfx::Click);
+        }
+        if c.pressed(Button::Select) {
+            self.set_lang(!text::english());
+        }
+        if c.pressed(Button::A) || c.pressed(Button::Start) {
+            self.sfx(Sfx::Confirm);
+            match self.menu {
+                0 => self.go(Screen::Spots),
+                1 => self.go(Screen::Book),
+                2 => self.go(Screen::Tackle),
+                _ => self.set_lang(!text::english()),
+            }
+        }
+    }
+
+    fn spots(&mut self, c: &Controls) {
+        if c.nav(Button::Right) {
+            self.spot_sel = (self.spot_sel + 1) % 3;
+            self.sfx(Sfx::Click);
+        }
+        if c.nav(Button::Left) {
+            self.spot_sel = (self.spot_sel + 2) % 3;
+            self.sfx(Sfx::Click);
+        }
+        if c.pressed(Button::A) || c.pressed(Button::Start) {
+            self.sfx(Sfx::Confirm);
+            self.start_fishing(SPOTS[self.spot_sel]);
+        } else if c.pressed(Button::B) {
+            self.sfx(Sfx::Click);
+            self.go(Screen::Title);
+        }
+    }
+
+    // ---- Fishing -------------------------------------------------------------------------
+
+    fn pause_items() -> [&'static str; 6] {
+        [
+            tr("继续钓鱼", "Resume"),
+            tr("鱼类图鉴", "Fish Book"),
+            tr("渔具店", "Tackle Shop"),
+            tr("换个钓点", "Change Spot"),
+            tr("English", "中文"),
+            tr("回到标题", "Title Screen"),
+        ]
+    }
+
+    fn fishing(&mut self, dt: f32, c: &Controls) {
+        if let Some(sel) = self.paused {
+            let n = 6;
+            if c.nav(Button::Down) {
+                self.paused = Some((sel + 1) % n);
+                self.sfx(Sfx::Click);
+            }
+            if c.nav(Button::Up) {
+                self.paused = Some((sel + n - 1) % n);
+                self.sfx(Sfx::Click);
+            }
+            if c.pressed(Button::B) || c.pressed(Button::Start) {
+                self.paused = None;
+            } else if c.pressed(Button::A) {
+                self.sfx(Sfx::Confirm);
+                self.paused = None;
+                match sel {
+                    1 => self.go(Screen::Book),
+                    2 => self.go(Screen::Tackle),
+                    3 => {
+                        self.spot_sel = self.sim.spot.index() as usize;
+                        self.go(Screen::Spots)
+                    }
+                    4 => {
+                        self.paused = Some(sel);
+                        self.set_lang(!text::english());
+                    }
+                    5 => self.go(Screen::Title),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        self.hour += dt / sky::HOUR_SECONDS;
+        self.seconds += dt;
+        if c.pressed(Button::Start) {
+            self.paused = Some(0);
+            self.sfx(Sfx::Click);
+            return;
+        }
+        let state = self.sim.state;
+        let fighting = matches!(state, State::Fight | State::Lifting);
+        if !fighting && state != State::Landed {
+            if c.pressed(Button::X) {
+                self.sfx(Sfx::Page);
+                self.go(Screen::Book);
+                return;
+            }
+            if c.pressed(Button::Y) {
+                self.sfx(Sfx::Page);
+                self.go(Screen::Tackle);
+                return;
+            }
+        }
+        if self.autopilot {
+            self.autoplay(dt);
+        } else {
+            self.play(dt, c);
+        }
+        self.sim.hour = self.hour;
+        self.sim.wind = self.light().wind;
+        self.sim.update(dt);
+        let events: Vec<Event> = std::mem::take(&mut self.sim.events);
+        for e in events {
+            self.on_event(e);
+        }
+    }
+
+    fn play(&mut self, dt: f32, c: &Controls) {
+        let state = self.sim.state;
+        if !c.down(Button::A) {
+            self.a_block = false;
+        }
+        if self.sim.can_cast() {
+            let a_down = c.down(Button::A) && !self.a_block;
+            let hands = Hands { stick: c.stick(0), a_down, left: c.down(Button::Left), right: c.down(Button::Right) };
+            if let Some(t) = self.caster.update(hands, dt) {
+                self.sim.throw(t);
+                if !self.save.taught {
+                    self.save.taught = true;
+                    self.save.store();
+                }
+            } else {
+                self.sim.set_load(self.caster.load(), self.caster.aim);
+            }
+            return;
+        }
+        self.caster.reset();
+        match state {
+            State::Waiting => {
+                self.reel_held = if c.down(Button::A) { self.reel_held + dt } else { 0.0 };
+                if c.pressed(Button::A) {
+                    self.sim.reel_click();
+                }
+                let hold = if self.reel_held > 0.3 { 1.0 } else { 0.0 };
+                self.sim.reel_hold = f32::max(hold, c.trigger(1));
+                if c.pressed(Button::B) {
+                    self.sfx(Sfx::Reel);
+                    self.sim.reset();
+                }
+            }
+            State::Fight => {
+                self.sim.reel_hold = 0.0;
+                for (b, right) in
+                    [(Button::Left, false), (Button::Right, true), (Button::L1, false), (Button::R1, true)]
+                {
+                    if c.pressed(b) {
+                        self.sim.tap(right);
+                        self.sfx(Sfx::Click);
+                    }
+                }
+            }
+            State::Landed => {
+                if c.pressed(Button::X) {
+                    if let Some(Haul::Fish { species, .. }) = &self.sim.haul {
+                        self.open_book_at(species.id);
+                        return;
+                    }
+                }
+                if (c.pressed(Button::A) || c.pressed(Button::B)) && self.sim.dismiss() {
+                    self.card = None;
+                    self.a_block = true;
+                    self.sfx(Sfx::Click);
+                }
+            }
+            _ => self.sim.reel_hold = 0.0,
+        }
+    }
+
+    /// Plays by itself, for captures and the browser test.
+    fn autoplay(&mut self, dt: f32) {
+        self.auto_t += dt;
+        match self.sim.state {
+            State::Ready | State::Retrieved if self.auto_t > 1.0 => {
+                self.auto_t = 0.0;
+                self.sim.throw(crate::cast::Throw { power: 0.75, aim: 0.0, stick: true });
+            }
+            State::Fight => {
+                if let Some(f) = &self.sim.fish {
+                    if f.balance.x.abs() > crate::sim::GREEN && self.auto_t > 0.12 {
+                        self.auto_t = 0.0;
+                        let right = f.balance.x < 0.0;
+                        self.sim.tap(right);
+                    }
+                }
+            }
+            State::Waiting => self.sim.reel_hold = if self.sim.elapsed > 25.0 { 1.0 } else { 0.0 },
+            State::Landed if self.auto_t > 3.0 => {
+                self.auto_t = 0.0;
+                self.sim.dismiss();
+                self.card = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn on_event(&mut self, e: Event) {
+        match e {
+            Event::Cast => self.sfx(Sfx::Whoosh),
+            Event::Splash(_) => self.sfx(Sfx::Splash),
+            Event::Pop(_) => self.sfx(Sfx::Splash),
+            Event::Nibble => self.sfx(Sfx::Nibble),
+            Event::Bite => {
+                self.sfx(Sfx::Bite);
+                self.shake = 0.3;
+            }
+            Event::Hook => {
+                self.sfx(Sfx::Bite);
+                self.toast(tr("中鱼了！稳住指针", "Fish on! Keep the needle steady"), GOLD);
+                self.shake = 0.5;
+            }
+            Event::Reel => {
+                if let Some(s) = &self.sounds {
+                    s.play_pitched(Sfx::Reel, 0.9 + (self.time * 7.0).sin().abs() * 0.3);
+                }
+            }
+            Event::Drag => self.sfx(Sfx::Drag),
+            Event::Lost(loss) => {
+                self.sfx(Sfx::Snap);
+                self.toast(loss.text(), RED);
+                self.shake = 0.4;
+            }
+            Event::Landed(haul) => {
+                let spot = self.sim.spot.index();
+                let value = haul.value();
+                let (new, best) = match &haul {
+                    Haul::Fish { species, kg, cm } => self.save.record(species.id, *cm, *kg, spot),
+                    Haul::Junk { junk } => self.save.record(junk.id, junk.cm, junk.kg, spot),
+                };
+                let bonus = if new && matches!(haul, Haul::Fish { .. }) { 20 } else { 0 };
+                self.save.coins = self.save.coins.saturating_add(value + bonus).min(999_999_999);
+                self.save.store();
+                if self.save.failed {
+                    self.toast(tr("存档失败", "Could not save"), RED);
+                }
+                self.card = Some((new, best, value + bonus));
+                self.sfx(if new { Sfx::Fanfare } else { Sfx::Catch });
+            }
+        }
+    }
+
+    // ---- The fish book ------------------------------------------------------------------
+
+    fn book_list(&self) -> Vec<&'static Species> {
+        fish::at(self.book_spot).collect()
+    }
+
+    pub fn open_book_at(&mut self, id: &str) {
+        let Some(s) = fish::by_id(id) else { return };
+        self.go(Screen::Book);
+        self.book_spot = s.spot;
+        let list = self.book_list();
+        self.book_sel = list.iter().position(|x| x.id == id).unwrap_or(0);
+        let (x, y, w, h) = self.card_rect(self.book_sel);
+        self.page = Some(Page {
+            index: self.book_sel,
+            t: 0.0,
+            closing: false,
+            tab: 0,
+            tab_t: 1.0,
+            from: (x, y, w, h),
+            flip: 0.0,
+            flip_t: 1.0,
+        });
+    }
+
+    const COLS: usize = 5;
+    const CARD_W: f32 = 56.0;
+    const CARD_H: f32 = 52.0;
+
+    fn card_rect(&self, i: usize) -> (f32, f32, f32, f32) {
+        let col = (i % Self::COLS) as f32;
+        let row = (i / Self::COLS) as f32;
+        (
+            12.0 + col * (Self::CARD_W + 4.0),
+            46.0 + row * (Self::CARD_H + 4.0) - self.book_scroll,
+            Self::CARD_W,
+            Self::CARD_H,
+        )
+    }
+
+    fn book(&mut self, dt: f32, c: &Controls) {
+        let n = self.book_list().len();
+        if let Some(p) = &mut self.page {
+            p.t += dt;
+            p.tab_t = (p.tab_t + dt * 5.0).min(1.0);
+            p.flip_t = (p.flip_t + dt * 4.5).min(1.0);
+            if p.closing {
+                if p.t >= 0.25 {
+                    self.page = None;
+                }
+                return;
+            }
+            if c.pressed(Button::B) {
+                p.closing = true;
+                p.t = 0.0;
+                self.sfx(Sfx::Page);
+                return;
+            }
+            let mut flip = 0i32;
+            if c.nav(Button::Right) {
+                flip = 1;
+            }
+            if c.nav(Button::Left) {
+                flip = -1;
+            }
+            if flip != 0 {
+                p.index = (p.index as i32 + flip).rem_euclid(n as i32) as usize;
+                p.flip = flip as f32;
+                p.flip_t = 0.0;
+                self.book_sel = p.index;
+                if let Some(s) = &self.sounds {
+                    s.play(Sfx::Page);
+                }
+            }
+            let mut tab = None;
+            if c.nav(Button::Down) || c.pressed(Button::R1) || c.pressed(Button::A) {
+                tab = Some((p.tab + 1) % 3);
+            }
+            if c.nav(Button::Up) || c.pressed(Button::L1) {
+                tab = Some((p.tab + 2) % 3);
+            }
+            if let Some(t) = tab {
+                p.tab = t;
+                p.tab_t = 0.0;
+                if let Some(s) = &self.sounds {
+                    s.play(Sfx::Click);
+                }
+            }
+            return;
+        }
+        if c.pressed(Button::B) || c.pressed(Button::X) {
+            self.sfx(Sfx::Page);
+            self.screen = self.back_to;
+            return;
+        }
+        for (b, d) in [(Button::L1, -1i32), (Button::R1, 1)] {
+            if c.pressed(b) {
+                let i = (self.book_spot.index() as i32 + d).rem_euclid(3);
+                self.book_spot = Spot::from_index(i as u8);
+                self.book_sel = 0;
+                self.book_scroll = 0.0;
+                self.sfx(Sfx::Page);
+            }
+        }
+        let cols = Self::COLS;
+        let mut sel = self.book_sel as i32;
+        if c.nav(Button::Right) {
+            sel += 1;
+        }
+        if c.nav(Button::Left) {
+            sel -= 1;
+        }
+        if c.nav(Button::Down) {
+            sel += cols as i32;
+        }
+        if c.nav(Button::Up) {
+            sel -= cols as i32;
+        }
+        let sel = sel.clamp(0, n as i32 - 1) as usize;
+        if sel != self.book_sel {
+            self.book_sel = sel;
+            self.sfx(Sfx::Click);
+        }
+        // Keep the selected row in view.
+        let row = (self.book_sel / cols) as f32 * (Self::CARD_H + 4.0);
+        let target =
+            (row - (Self::CARD_H + 4.0)).clamp(0.0, (n.div_ceil(cols) as f32 * (Self::CARD_H + 4.0) - 168.0).max(0.0));
+        self.book_scroll += (target - self.book_scroll) * (1.0 - (-dt * 14.0).exp());
+        if c.pressed(Button::A) {
+            self.sfx(Sfx::Page);
+            let from = self.card_rect(self.book_sel);
+            self.page = Some(Page {
+                index: self.book_sel,
+                t: 0.0,
+                closing: false,
+                tab: 0,
+                tab_t: 1.0,
+                from,
+                flip: 0.0,
+                flip_t: 1.0,
+            });
+        }
+    }
+
+    // ---- The tackle shop ------------------------------------------------------------------
+
+    fn shop_ids(&self) -> Vec<&'static str> {
+        let slot = SLOTS[self.shop_slot];
+        let mut ids = slot.ids();
+        // Owned first in catalogue order, then the rest by price.
+        ids.sort_by_key(|id| (!self.save.owns(id), if self.save.owns(id) { 0 } else { gear::price(id) }));
+        ids
+    }
+
+    fn rig_rod(&self) -> &'static gear::RodSpec {
+        rig_from(&self.save).rod
+    }
+
+    fn tackle(&mut self, c: &Controls) {
+        if c.pressed(Button::B) || c.pressed(Button::Y) {
+            self.sfx(Sfx::Page);
+            self.screen = self.back_to;
+            if self.screen == Screen::Fishing {
+                let rig = rig_from(&self.save);
+                let same = std::ptr::eq(rig.rod, self.sim.rig.rod)
+                    && std::ptr::eq(rig.reel, self.sim.rig.reel)
+                    && std::ptr::eq(rig.line, self.sim.rig.line)
+                    && std::ptr::eq(rig.lure, self.sim.rig.lure);
+                if !same {
+                    self.sim.set_rig(rig);
+                }
+            }
+            return;
+        }
+        for (b, d) in [(Button::L1, 3usize), (Button::R1, 1)] {
+            if c.pressed(b) {
+                self.shop_slot = (self.shop_slot + d) % 4;
+                self.shop_sel = 0;
+                self.shop_scroll = 0.0;
+                self.sfx(Sfx::Page);
+            }
+        }
+        let ids = self.shop_ids();
+        let n = ids.len() as i32;
+        let mut sel = self.shop_sel as i32;
+        if c.nav(Button::Right) {
+            sel += 1;
+        }
+        if c.nav(Button::Left) {
+            sel -= 1;
+        }
+        if c.nav(Button::Down) {
+            sel += 3;
+        }
+        if c.nav(Button::Up) {
+            sel -= 3;
+        }
+        let sel = sel.clamp(0, n - 1) as usize;
+        if sel != self.shop_sel {
+            self.shop_sel = sel;
+            self.sfx(Sfx::Click);
+        }
+        let row = (self.shop_sel / 3) as f32 * 58.0;
+        self.shop_scroll = (row - 58.0).clamp(0.0, ((ids.len() as f32 / 3.0).ceil() * 58.0 - 174.0).max(0.0));
+        if c.pressed(Button::A) {
+            let id = ids[self.shop_sel];
+            let slot = SLOTS[self.shop_slot];
+            let rod = self.rig_rod();
+            if !self.save.owns(id) {
+                let price = gear::price(id);
+                if self.save.coins >= price {
+                    self.save.coins -= price;
+                    self.save.owned.push(id.to_string());
+                    self.sfx(Sfx::Fanfare);
+                    self.toast(format!("{} {}", tr("买下了", "Bought"), gear::name(id)), GOLD);
+                    self.equip(slot, id);
+                } else {
+                    self.sfx(Sfx::Deny);
+                    self.toast(tr("金币不够", "Not enough coins"), RED);
+                }
+            } else if slot != Slot::Rod && !gear::fits(rod, id) {
+                self.sfx(Sfx::Deny);
+                self.toast(tr("和现在的鱼竿不配套", "Doesn't fit this rod"), RED);
+            } else {
+                self.equip(slot, id);
+                self.sfx(Sfx::Confirm);
+            }
+        }
+    }
+
+    fn equip(&mut self, slot: Slot, id: &str) {
+        let rod_ok = |save: &Save| rig_from(save).rod.id;
+        if slot == Slot::Rod {
+            if let Some(r) = gear::rod(id) {
+                self.save.equipped.insert("rod".into(), id.into());
+                // Bring along an owned reel and lure that fit the new rod.
+                if !self.save.equipped("reel").and_then(gear::reel).is_some_and(|x| gear::reel_fits(r, x)) {
+                    if let Some(x) = gear::REELS.iter().find(|x| self.save.owns(x.id) && gear::reel_fits(r, x)) {
+                        self.save.equipped.insert("reel".into(), x.id.into());
+                    }
+                }
+                if !self.save.equipped("lure").and_then(gear::lure).is_some_and(|x| gear::lure_fits(r, x)) {
+                    if let Some(x) = gear::LURES.iter().find(|x| self.save.owns(x.id) && gear::lure_fits(r, x)) {
+                        self.save.equipped.insert("lure".into(), x.id.into());
+                    }
+                }
+                if rod_ok(&self.save) != id {
+                    self.toast(tr("还缺配套的渔轮或饵", "Needs a reel and lure that fit"), GOLD);
+                }
+            }
+        } else if gear::fits(self.rig_rod(), id) {
+            self.save.equipped.insert(slot.key().into(), id.into());
+        }
+        self.save.store();
+    }
+
+    // ---- Drawing ---------------------------------------------------------------------------
+
+    pub fn draw(&self, c: &Controls) {
+        let cam = Camera::standard();
+        let l = self.light();
+        match self.screen {
+            Screen::Title => self.draw_title(&cam, &l, c),
+            Screen::Spots => self.draw_spots(&l, c),
+            Screen::Fishing => self.draw_fishing(&cam, &l, c),
+            Screen::Book => self.draw_book(&l, c),
+            Screen::Tackle => self.draw_tackle(&l, c),
+        }
+        if let Some(t) = &self.toast {
+            let a = (t.t * 6.0).min(1.0).min((2.4 - t.t) * 4.0);
+            let w = gfx::measure(&t.text, 1.0) + 16.0;
+            let y = 34.0 - (1.0 - ease_out(t.t * 4.0)) * 10.0;
+            gfx::bevel(160.0 - w / 2.0, y, w, 18.0, fade(PANEL, a * 0.92), fade(t.color, a));
+            gfx::text(&t.text, 160.0, y + 1.0, 1.0, fade(CREAM, a), Align::Center);
+        }
+    }
+
+    fn hint(&self, items: &[(&str, &str)], c: &Controls) {
+        let (left, _, right, _) = gfx::edges();
+        gfx::rect(left, 224.0, right - left, 16.0, fade(rgb(0x0a1018), 0.72));
+        let mut x = 8.0;
+        for (key, what) in items {
+            let key = match *key {
+                "A" => c.label(Button::A),
+                "B" => c.label(Button::B),
+                k => k,
+            };
+            let tiny = key.chars().all(|ch| ch == ' ' || ch.is_ascii_alphanumeric());
+            let kw = if tiny { gfx::tiny_width(key, 1.0) } else { gfx::measure(key, 1.0) } + 6.0;
+            gfx::panel(x, 227.0, kw, 11.0, CREAM);
+            if tiny {
+                gfx::tiny(key, x + 3.0, 229.0, 1.0, INK, Align::Left);
+            } else {
+                gfx::text(key, x + 3.0, 224.0, 1.0, INK, Align::Left);
+            }
+            x += kw + 3.0;
+            x += gfx::text(what, x, 224.0, 1.0, CREAM, Align::Left) + 9.0;
+        }
+    }
+
+    fn draw_title(&self, cam: &Camera, l: &sky::Light, c: &Controls) {
+        scene::draw_world(Spot::Sea, cam, l, self.time);
+        // A fish leaping across the bay now and then.
+        let cycle = self.time % 7.0;
+        if cycle < 1.2 {
+            let u = cycle / 1.2;
+            let s = &fish::SPECIES[11];
+            let x = 70.0 + u * 70.0;
+            let y = 150.0 - (u * std::f32::consts::PI).sin() * 40.0;
+            art::fish(s, x, y, 0.7, std::f32::consts::PI + (u - 0.5) * 1.6, self.time * 14.0, 0.0, None);
+            if u > 0.85 || u < 0.15 {
+                gfx::ring(if u < 0.5 { 70.0 } else { 140.0 }, 150.0, 6.0, 2.0, l.foam);
+            }
+        }
+        scene::draw_foreground(Spot::Sea, l, self.time);
+        let bob = (self.time * 1.6).sin() * 2.0;
+        let title = tr("钓个鱼", "FISHON");
+        let y = 30.0 + bob.round();
+        for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (2.0, 2.0), (3.0, 3.0)] {
+            gfx::text(title, 160.0 + dx, y + dy, 3.0, INK, Align::Center);
+        }
+        gfx::text(title, 160.0, y, 3.0, CREAM, Align::Center);
+        gfx::text(title, 160.0, y - 1.0, 3.0, fade(rgb(0xFFFFFF), 0.0), Align::Center);
+        let sub = tr("FISHON", "钓个鱼");
+        gfx::text_outline(sub, 160.0, y + 44.0, 1.0, GOLD, INK, Align::Center);
+        if self.poster {
+            return;
+        }
+        let items = Self::title_items();
+        let (bx, by, bw) = (110.0, 120.0, 100.0);
+        gfx::bevel(bx, by, bw, 8.0 + items.len() as f32 * 18.0, fade(PANEL, 0.88), DARKWOOD);
+        for (i, it) in items.iter().enumerate() {
+            let y = by + 4.0 + i as f32 * 18.0;
+            if i == self.menu {
+                gfx::panel(bx + 4.0, y, bw - 8.0, 17.0, CREAM);
+                let off = ((self.time * 6.0).sin() > 0.0) as i32 as f32;
+                gfx::tri((bx + 8.0 + off, y + 4.0), (bx + 8.0 + off, y + 12.0), (bx + 12.0 + off, y + 8.0), DARKWOOD);
+            }
+            gfx::text(it, 160.0, y, 1.0, if i == self.menu { DARKWOOD } else { CREAM }, Align::Center);
+        }
+        self.hint(&[("A", tr("确定", "Choose")), ("O", tr("切换语言", "Language"))], c);
+    }
+
+    /// The Store icon: a fish leaping by a float at sunset, in the square 40..280 of the canvas.
+    pub fn draw_icon(&self) {
+        let l = sky::light(17.8, 0.0, 1);
+        let (x, y, s) = (40.0, 0.0, 240.0);
+        gfx::bands(x, y, s, 120.0, l.sky, l.horizon, 6);
+        gfx::circle(x + 170.0, 92.0, 30.0, mix(l.horizon, l.sun, 0.35));
+        gfx::circle(x + 170.0, 92.0, 22.0, l.sun);
+        gfx::bands(x, 120.0, s, 120.0, mix(l.sea, l.horizon, 0.4), l.deep, 5);
+        for k in 0..9 {
+            let w = 30.0 - k as f32 * 2.5;
+            gfx::rect(x + 170.0 - w / 2.0, 124.0 + k as f32 * 8.0, w, 2.0, mix(l.sea, l.sun, 0.5 - k as f32 * 0.04));
+        }
+        gfx::ring(x + 64.0, 182.0, 26.0, 7.0, l.foam);
+        gfx::ring(x + 64.0, 182.0, 16.0, 4.0, mix(l.foam, l.sea, 0.3));
+        art::fish(&fish::SPECIES[11], x + 112.0, 112.0, 3.0, std::f32::consts::PI + 0.55, 1.0, -4.0, None);
+        for k in 0..7 {
+            let a = k as f32 * 0.9;
+            gfx::rect(x + 70.0 + a.cos() * 22.0, 160.0 - (a.sin().abs() * 26.0), 3.0, 3.0, rgb(0xf7ffff));
+        }
+        let bait = gear::lure("lure.seafloat").unwrap();
+        art::lure(bait, x + 196.0, 176.0, 2.6, 0.0, None);
+        gfx::rect(x + 180.0, 184.0, 32.0, 2.0, l.foam);
+        gfx::frame(x, y, s, s, 4.0, INK);
+    }
+
+    fn draw_spots(&self, l: &sky::Light, c: &Controls) {
+        let (left, _, right, _) = gfx::edges();
+        gfx::bands(left, 0.0, right - left, 240.0, rgb(0x16324a), rgb(0x0b1622), 6);
+        gfx::text_shadow(tr("选择钓点", "Choose a Spot"), 160.0, 8.0, 1.0, CREAM, INK, Align::Center);
+        let light = sky::light(9.0 + 0.0 * l.hour, 0.0, 1);
+        for (i, spot) in SPOTS.iter().enumerate() {
+            let sel = i == self.spot_sel;
+            let lift = if sel { 4.0 + (self.time * 3.0).sin() } else { 0.0 };
+            let (x, y, w, h) = (12.0 + i as f32 * 102.0, 36.0 - lift, 92.0, 74.0);
+            gfx::bevel(x - 3.0, y - 3.0, w + 6.0, h + 6.0, if sel { GOLD } else { DARKWOOD }, INK);
+            scene::draw_postcard(*spot, x, y, w, h, &light, self.time);
+            let caught = fish::at(*spot).filter(|s| self.save.fish.get(s.id).is_some_and(|r| r.count > 0)).count();
+            let total = fish::at(*spot).count();
+            gfx::text_outline(
+                spot.name(),
+                x + w / 2.0,
+                y + h + 6.0,
+                1.0,
+                if sel { GOLD } else { CREAM },
+                INK,
+                Align::Center,
+            );
+            gfx::tiny(&format!("{caught}/{total}"), x + w / 2.0, y + h + 24.0, 1.0, MUTED, Align::Center);
+        }
+        let spot = SPOTS[self.spot_sel];
+        gfx::bevel(12.0, 152.0, 296.0, 66.0, fade(PANEL, 0.9), DARKWOOD);
+        gfx::paragraph(spot.blurb(), 20.0, 158.0, 280.0, 15.0, CREAM);
+        let names: Vec<&str> =
+            fish::at(spot).filter(|s| self.save.fish.contains_key(s.id)).take(4).map(|s| s.name()).collect();
+        if !names.is_empty() {
+            let line = format!("{}{}", tr("钓到过：", "Caught: "), names.join(tr("、", ", ")));
+            gfx::text(&line, 20.0, 200.0, 1.0, MUTED, Align::Left);
+        }
+        self.hint(&[("←→", tr("选择", "Choose")), ("A", tr("出发", "Go")), ("B", tr("返回", "Back"))], c);
+    }
+
+    fn draw_fishing(&self, cam: &Camera, l: &sky::Light, c: &Controls) {
+        let spot = self.sim.spot;
+        scene::draw_world(spot, cam, l, self.time);
+        draw::tackle(&self.sim, cam, l, self.time);
+        draw::line(&self.sim, cam, l);
+        scene::draw_foreground(spot, l, self.time);
+        draw::rod(&self.sim, cam, l);
+        // The top bar: spot, clock and weather on the left, coins on the right.
+        gfx::bevel(4.0, 4.0, 108.0, 18.0, fade(PANEL, 0.8), DARKWOOD);
+        gfx::text(spot.name(), 9.0, 5.0, 1.0, CREAM, Align::Left);
+        gfx::tiny(&sky::clock(self.hour), 107.0, 10.0, 1.0, CREAM, Align::Right);
+        weather_icon(l, 116.0, 6.0, self.time);
+        coins(self.save.coins, 316.0, 4.0);
+        let state = self.sim.state;
+        if state == State::Fight {
+            draw::balance(&self.sim, (self.time * 8.0) as i32 % 2 == 0);
+            draw::meters(&self.sim, 248.0, 28.0);
+        }
+        if matches!(state, State::Aiming | State::Ready | State::Retrieved) {
+            self.draw_aim(cam, l);
+        }
+        if state == State::Waiting && self.sim.elapsed < 2.5 && self.sim.range > 0.0 {
+            let a = (2.5 - self.sim.elapsed).min(1.0);
+            gfx::text_outline(
+                &format!("{:.1} m", self.sim.range),
+                160.0,
+                92.0 - self.sim.elapsed * 6.0,
+                1.0,
+                fade(CREAM, a),
+                fade(INK, a),
+                Align::Center,
+            );
+        }
+        if state == State::Waiting {
+            if let Some(line) = &self.sim.line {
+                let depth = (-line.end().y).max(0.0);
+                gfx::tiny(&format!("{:.1}m", line.paid), 316.0, 22.0, 1.0, CREAM, Align::Right);
+                if depth > 0.05 {
+                    gfx::tiny(&format!("-{depth:.1}m"), 316.0, 31.0, 1.0, rgb(0x91dfec), Align::Right);
+                }
+            }
+        }
+        if !self.save.taught && matches!(state, State::Ready | State::Aiming) {
+            self.draw_tutorial();
+        }
+        match state {
+            State::Ready | State::Retrieved | State::Aiming => self.hint(
+                &[
+                    ("L", tr("后拉再前推抛竿", "pull, flick: cast")),
+                    ("A", tr("按住蓄力", "hold: gauge")),
+                    ("X", tr("图鉴", "Book")),
+                    ("Y", tr("渔具", "Tackle")),
+                ],
+                c,
+            ),
+            State::Waiting => self
+                .hint(&[("A", tr("收线", "Reel")), ("R2", tr("持续收线", "Wind")), ("B", tr("收回", "Bring in"))], c),
+            State::Fight => {
+                self.hint(&[("←→", tr("反向按住指针", "Push the needle back")), ("L1 R1", tr("也可以", "also"))], c)
+            }
+            _ => {}
+        }
+        if state == State::Landed {
+            self.draw_card(l, c);
+        }
+        if let Some(sel) = self.paused {
+            self.draw_pause(sel);
+        }
+    }
+
+    fn draw_aim(&self, cam: &Camera, l: &sky::Light) {
+        // Where the cast will head: a dotted line on the water.
+        let aim = self.caster.aim;
+        let load = self.caster.load();
+        let reach = 4.0 + load * 10.0;
+        for k in 0..6 {
+            let d = 3.0 + k as f32 * reach / 6.0;
+            let p = crate::rope::V3::new(crate::rod::BUTT.0 + aim.sin() * d, 0.0, crate::rod::BUTT.1 + aim.cos() * d);
+            if let Some((x, y, _)) = cam.project(p) {
+                let on = ((self.time * 4.0 - k as f32 * 0.5).sin() > 0.0) as i32 as f32;
+                gfx::rect(x - 1.0, y, 2.0 + on, 1.0, fade(l.foam, 0.5 + load * 0.5));
+            }
+        }
+        if let Some(g) = self.caster.gauge() {
+            let (x, y, h) = (292.0, 96.0, 70.0);
+            gfx::bevel(x - 3.0, y - 3.0, 14.0, h + 6.0, INK, DARKWOOD);
+            let fill = (g * h).round();
+            let c = mix(GREEN, RED, g);
+            gfx::rect(x, y + h - fill, 8.0, fill, c);
+            gfx::rect(x, y + h - fill, 8.0, 1.0, shade(c, 1.4));
+            gfx::tiny("PWR", x + 4.0, y + h + 6.0, 1.0, CREAM, Align::Center);
+        }
+    }
+
+    fn draw_tutorial(&self) {
+        let (x, y) = (160.0, 150.0);
+        gfx::bevel(x - 70.0, y - 26.0, 140.0, 52.0, fade(PANEL, 0.9), GOLD);
+        // The stick moving back and flicking forward.
+        let u = (self.time * 0.8).fract();
+        let k = if u < 0.5 {
+            ease_out(u * 2.0) * 8.0
+        } else if u < 0.62 {
+            8.0 - ease_out((u - 0.5) / 0.12) * 16.0
+        } else {
+            -8.0 * (1.0 - (u - 0.62) / 0.38)
+        };
+        gfx::circle(x - 46.0, y, 10.0, INK);
+        gfx::circle(x - 46.0, y, 9.0, rgb(0x3a4048));
+        gfx::circle(x - 46.0, y + k, 5.0, CREAM);
+        gfx::circle(x - 47.0, y + k - 1.0, 2.0, rgb(0xFFFFFF));
+        gfx::text(tr("摇杆往后拉", "Pull the stick back,"), x - 30.0, y - 21.0, 1.0, CREAM, Align::Left);
+        gfx::text(tr("再快速往前推", "flick it forward:"), x - 30.0, y - 6.0, 1.0, CREAM, Align::Left);
+        gfx::text(tr("越快抛得越远", "faster flies further"), x - 30.0, y + 9.0, 1.0, GOLD, Align::Left);
+    }
+
+    fn draw_card(&self, l: &sky::Light, c: &Controls) {
+        let Some(haul) = &self.sim.haul else { return };
+        let t = self.sim.landing_clock;
+        let rise = ease_back(t * 2.2);
+        let (w, h) = (232.0, 164.0);
+        let x = 160.0 - w / 2.0;
+        let y = 30.0 + (1.0 - rise) * 200.0;
+        gfx::bevel(x - 2.0, y - 2.0, w + 4.0, h + 4.0, DARKWOOD, INK);
+        gfx::bevel(x + 2.0, y + 2.0, w - 4.0, h - 4.0, rgb(0xe9d2a0), rgb(0xa47c4c));
+        let (surface, deep) = scene::water_colors(self.sim.spot, l);
+        gfx::bands(x + 8.0, y + 24.0, w - 16.0, 70.0, mix(surface, rgb(0xFFFFFF), 0.15), deep, 4);
+        gfx::frame(x + 8.0, y + 24.0, w - 16.0, 70.0, 1.0, rgb(0x6a4a2a));
+        for k in 0..5 {
+            let bx = x + 20.0 + ((k * 47) % 190) as f32;
+            let by = y + 88.0 - ((self.time * 18.0 + k as f32 * 13.0) % 60.0);
+            gfx::ring(bx, by, 1.5, 1.5, fade(rgb(0xFFFFFF), 0.5));
+        }
+        let (name, sub) = match haul {
+            Haul::Fish { species, kg, cm } => {
+                let s = (180.0 / 46.0 * (cm / 80.0).clamp(0.45, 1.0)).min(3.6);
+                let flop = (t * 10.0).sin() * 4.0 * (1.0 - (t / 1.5).min(1.0));
+                art::fish(species, 160.0, y + 58.0, s, 0.0, t * 6.0, flop, None);
+                (species.name(), format!("{} · {}", text::length(*cm), text::weight(*kg)))
+            }
+            Haul::Junk { junk } => {
+                art::junk(junk.id, 160.0, y + 58.0, 2.0, (t * 3.0).sin() * 0.2);
+                (tr(junk.zh, junk.en), tr("不是鱼……", "Not a fish…").to_string())
+            }
+        };
+        gfx::text(tr("钓到了！", "Caught!"), x + 10.0, y + 5.0, 1.0, rgb(0x6a4a2a), Align::Left);
+        gfx::text(name, 160.0, y + 98.0, 2.0, rgb(0x3a2a1a), Align::Center);
+        gfx::text(&sub, 160.0, y + 124.0, 1.0, rgb(0x6a4a2a), Align::Center);
+        if let Some((new, best, value)) = self.card {
+            coins_inline(value, 160.0, y + 142.0, t);
+            if new && t > 0.5 {
+                let s = ease_back((t - 0.5) * 3.0);
+                let (sx, sy) = (x + w - 34.0, y + 34.0);
+                gfx::bevel(sx - 22.0 * s, sy - 9.0 * s, 44.0 * s, 18.0 * s, RED, rgb(0x7a1a10));
+                if s > 0.8 {
+                    gfx::text(tr("新发现", "NEW!"), sx, sy - 8.0, 1.0, CREAM, Align::Center);
+                }
+            } else if best && t > 0.5 {
+                gfx::bevel(x + w - 60.0, y + 26.0, 50.0, 18.0, GOLD, rgb(0x7a5a10));
+                gfx::text(tr("新纪录", "Record!"), x + w - 35.0, y + 27.0, 1.0, INK, Align::Center);
+            }
+        }
+        if t > 1.2 {
+            let mut hints = vec![("A", tr("继续", "Continue"))];
+            if matches!(haul, Haul::Fish { .. }) {
+                hints.push(("X", tr("查看图鉴", "Open in the book")));
+            }
+            self.hint(&hints, c);
+        }
+    }
+
+    fn draw_pause(&self, sel: usize) {
+        let (left, _, right, _) = gfx::edges();
+        gfx::dither(left, 0.0, right - left, 240.0, rgb(0x05070c), 2);
+        let items = Self::pause_items();
+        let (w, h) = (130.0, 24.0 + items.len() as f32 * 18.0);
+        let (x, y) = (160.0 - w / 2.0, 120.0 - h / 2.0);
+        gfx::bevel(x, y, w, h, PANEL, DARKWOOD);
+        gfx::text(tr("暂停", "Paused"), 160.0, y + 3.0, 1.0, GOLD, Align::Center);
+        for (i, it) in items.iter().enumerate() {
+            let yy = y + 20.0 + i as f32 * 18.0;
+            if i == sel {
+                gfx::panel(x + 4.0, yy, w - 8.0, 17.0, CREAM);
+            }
+            gfx::text(it, 160.0, yy, 1.0, if i == sel { DARKWOOD } else { CREAM }, Align::Center);
+        }
+    }
+
+    // ---- Book drawing -------------------------------------------------------------------------
+
+    fn book_bg(&self) {
+        let (left, _, right, _) = gfx::edges();
+        // Wood planks, as the H106 inventory.
+        for row in 0..9 {
+            let y = row as f32 * 27.0;
+            let tone = [0x79512e, 0x744d2b, 0x6f4a29, 0x7a522f][row % 4];
+            gfx::rect(left, y, right - left, 27.0, rgb(tone));
+            gfx::rect(left, y + 25.0, right - left, 2.0, rgb(0x5a3a20));
+            for k in 0..4 {
+                let gx = left + ((k * 83 + row * 47) % 330) as f32;
+                gfx::rect(gx, y + 8.0 + (k % 3) as f32 * 5.0, 20.0, 1.0, rgb(0x6a4425));
+            }
+        }
+    }
+
+    fn tabs(&self, labels: &[&str], sel: usize, x: f32, y: f32, w: f32) {
+        let n = labels.len() as f32;
+        let tw = w / n;
+        gfx::panel(x, y, w, 18.0, DARKWOOD);
+        for (i, lab) in labels.iter().enumerate() {
+            let tx = x + i as f32 * tw;
+            if i == sel {
+                gfx::panel(tx + 2.0, y + 2.0, tw - 4.0, 14.0, CREAM);
+            }
+            gfx::text(lab, tx + tw / 2.0, y + 1.0, 1.0, if i == sel { DARKWOOD } else { CREAM }, Align::Center);
+        }
+        gfx::tiny("L1", x - 4.0, y + 6.0, 1.0, CREAM, Align::Right);
+        gfx::tiny("R1", x + w + 4.0, y + 6.0, 1.0, CREAM, Align::Left);
+    }
+
+    fn known(&self, s: &Species) -> bool {
+        self.save.fish.get(s.id).is_some_and(|r| r.count > 0)
+    }
+
+    fn draw_book(&self, l: &sky::Light, c: &Controls) {
+        self.book_bg();
+        let list = self.book_list();
+        let caught = list.iter().filter(|s| self.known(s)).count();
+        gfx::text_shadow(tr("鱼类图鉴", "Fish Book"), 12.0, 4.0, 1.0, CREAM, INK, Align::Left);
+        gfx::tiny(&format!("{caught}/{}", list.len()), 308.0, 9.0, 1.0, CREAM, Align::Right);
+        let names: Vec<&str> = SPOTS.iter().map(|s| s.name()).collect();
+        self.tabs(&names, self.book_spot.index() as usize, 70.0, 22.0, 180.0);
+        let water = scene::water_colors(self.book_spot, &sky::light(10.0, 0.0, 1));
+        for (i, s) in list.iter().enumerate() {
+            let (x, y, w, h) = self.card_rect(i);
+            if y + h < 44.0 || y > 222.0 {
+                continue;
+            }
+            let sel = i == self.book_sel;
+            let known = self.known(s);
+            gfx::bevel(
+                x,
+                y,
+                w,
+                h,
+                if known { mix(water.0, water.1, 0.4) } else { rgb(0x2a2319) },
+                if sel { GOLD } else { rgb(0x3a2a18) },
+            );
+            let sc = 0.95 * if s.shape == fish::Shape::Ribbon || s.shape == fish::Shape::Long { 0.85 } else { 1.0 };
+            let sway = if sel { self.time * 8.0 } else { 0.0 };
+            if known {
+                art::fish(s, x + w / 2.0 - 1.0, y + 21.0, sc, 0.0, sway, 0.0, None);
+                let n = self.save.fish[s.id].count;
+                gfx::tiny(&format!("{n}"), x + w - 4.0, y + h - 10.0, 1.0, CREAM, Align::Right);
+            } else {
+                art::shadow(s, x + w / 2.0 - 1.0, y + 21.0, sc, 0.0, 0.0, rgb(0x15110c));
+                gfx::tiny("?", x + w / 2.0, y + 17.0, 1.0, rgb(0x5a4a38), Align::Center);
+            }
+            stars(s.rarity(), x + 4.0, y + h - 9.0, known);
+            if sel {
+                let pulse = ((self.time * 5.0).sin() > 0.0) as i32 as f32;
+                gfx::frame(x - 1.0 - pulse, y - 1.0 - pulse, w + 2.0 + 2.0 * pulse, h + 2.0 + 2.0 * pulse, 1.0, CREAM);
+            }
+        }
+        // Cover the grid's top and bottom edges.
+        let (left, _, right, _) = gfx::edges();
+        gfx::rect(left, 40.0, right - left, 4.0, rgb(0x5a3a20));
+        let sel = list[self.book_sel];
+        let name = if self.known(sel) { sel.name() } else { "？？？" };
+        gfx::rect(left, 208.0, right - left, 16.0, fade(rgb(0x2a1a0c), 0.85));
+        gfx::text(name, 12.0, 208.0, 1.0, CREAM, Align::Left);
+        self.hint(&[("A", tr("打开", "Open")), ("L1 R1", tr("换钓点", "Spot")), ("B", tr("返回", "Back"))], c);
+        if let Some(p) = &self.page {
+            self.draw_page(p, list[p.index], c);
+        }
+        let _ = l;
+    }
+
+    fn draw_page(&self, p: &Page, s: &'static Species, c: &Controls) {
+        let (left, _, right, _) = gfx::edges();
+        let full = (8.0, 6.0, 304.0, 214.0);
+        // The open and close zoom from the card.
+        let k = if p.closing { 1.0 - ease_out(p.t / 0.25) } else { ease_back(p.t / 0.32) };
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let (x, y, w, h) =
+            (lerp(p.from.0, full.0), lerp(p.from.1, full.1), lerp(p.from.2, full.2), lerp(p.from.3, full.3));
+        let dim = if p.closing { 1.0 - p.t / 0.25 } else { (p.t / 0.2).min(1.0) };
+        if dim > 0.3 {
+            gfx::dither(left, 0.0, right - left, 240.0, rgb(0x05070c), if dim > 0.7 { 2 } else { 1 });
+        }
+        gfx::bevel(x - 2.0, y - 2.0, w + 4.0, h + 4.0, DARKWOOD, INK);
+        gfx::bevel(x, y, w, h, rgb(0xeedcae), rgb(0xa47c4c));
+        let ready = if p.closing { false } else { p.t > 0.24 };
+        if !ready {
+            return;
+        }
+        let known = self.known(s);
+        let reveal = |delay: f32| ease_out((p.t - 0.24 - delay) / 0.25);
+        let ink = rgb(0x3a2a1a);
+        let soft = rgb(0x7a5a3a);
+        // The page slides when flipping to a neighbour.
+        let slide = (1.0 - ease_out(p.flip_t)) * p.flip * 40.0;
+        let (x, y) = (x + slide, y);
+        // Header: name, English name, rarity.
+        let name = if known { s.name() } else { "？？？" };
+        gfx::text(name, x + 10.0, y + 4.0, 1.0, ink, Align::Left);
+        let other = if text::english() { s.zh } else { s.en };
+        if known {
+            gfx::text(other, x + 12.0 + gfx::measure(name, 1.0), y + 4.0, 1.0, soft, Align::Left);
+        }
+        stars(s.rarity(), x + w - 46.0, y + 8.0, true);
+        gfx::rect(x + 8.0, y + 21.0, w - 16.0, 1.0, rgb(0xb8986a));
+        // The illustration: its water, light rays, the fish swimming in.
+        let (ix, iy, iw, ih) = (x + 8.0, y + 25.0, 176.0, 90.0);
+        let water = scene::water_colors(s.spot, &sky::light(10.0, 0.0, 1));
+        gfx::bands(ix, iy, iw, ih, mix(water.0, rgb(0xFFFFFF), 0.18), water.1, 5);
+        for r in 0..3 {
+            let rx = ix + 30.0 + r as f32 * 52.0 + (self.time * 4.0 + r as f32).sin() * 4.0;
+            gfx::quad(
+                [(rx, iy), (rx + 8.0, iy), (rx + 26.0, iy + ih), (rx + 12.0, iy + ih)],
+                fade(rgb(0xFFFFFF), 0.08),
+            );
+        }
+        // Weed and stones on the bed.
+        for k in 0..7 {
+            let bx = ix + 6.0 + k as f32 * 26.0;
+            let tall = 10.0 + ((k * 7) % 5) as f32 * 4.0;
+            let sway = (self.time * 1.5 + k as f32).sin() * 2.0;
+            gfx::ribbon(
+                &[(bx, iy + ih), (bx + sway * 0.5, iy + ih - tall * 0.5), (bx + sway, iy + ih - tall)],
+                2.0,
+                1.0,
+                mix(rgb(0x3e7a3a), water.1, 0.3),
+            );
+            gfx::ellipse(bx + 12.0, iy + ih - 3.0, 5.0, 2.0, mix(rgb(0x6a6a5a), water.1, 0.4));
+        }
+        for k in 0..6 {
+            let bx = ix + 12.0 + ((k * 61) % 150) as f32;
+            let by = iy + ih - ((self.time * 14.0 + k as f32 * 15.0) % ih);
+            gfx::ring(bx, by, 1.0 + (k % 2) as f32, 1.0 + (k % 2) as f32, fade(rgb(0xFFFFFF), 0.45));
+        }
+        let swim = reveal(0.05);
+        // Nose to tail fin spans about 60 art units: fill the box with a margin.
+        let size = 136.0 / 62.0 * if matches!(s.shape, fish::Shape::Ribbon | fish::Shape::Long) { 0.82 } else { 1.0 };
+        let fx = ix + iw / 2.0 - 10.0 + (1.0 - swim) * 140.0;
+        let fy = iy + ih / 2.0 + (self.time * 1.3).sin() * 2.0;
+        if known {
+            art::fish(s, fx, fy, size, 0.0, self.time * 5.0, (self.time * 2.0).sin() * 1.5, None);
+        } else {
+            art::shadow(s, fx, fy, size, 0.0, self.time * 5.0, mix(water.1, rgb(0x000000), 0.5));
+        }
+        gfx::frame(ix, iy, iw, ih, 1.0, rgb(0x6a4a2a));
+        // Facts beside the illustration.
+        let (rx, ry) = (x + 192.0, y + 26.0);
+        let a = reveal(0.1);
+        let fact = |row: usize, label: &str, value: &str| {
+            let yy = ry + row as f32 * 18.0 + (1.0 - a) * 6.0;
+            gfx::text(label, rx, yy, 1.0, fade(soft, a), Align::Left);
+            gfx::text(value, x + w - 10.0, yy, 1.0, fade(ink, a), Align::Right);
+        };
+        let period = match s.period {
+            Period::Day => tr("白天", "Day"),
+            Period::Twilight => tr("晨昏", "Dawn, dusk"),
+            Period::Night => tr("夜间", "Night"),
+        };
+        let diet = match s.habitat.diet {
+            fish::Diet::Predator => tr("掠食", "Hunter"),
+            fish::Diet::Grazer => tr("素食", "Grazer"),
+            fish::Diet::Mixed => tr("杂食", "Omnivore"),
+        };
+        fact(0, tr("活跃", "Active"), period);
+        fact(1, tr("食性", "Diet"), diet);
+        fact(2, tr("体长", "Size"), &format!("{}-{}cm", s.cm(s.min_kg), s.cm(s.max_kg)));
+        fact(3, tr("单价", "Price"), &format!("{}/kg", s.coins_per_kg));
+        fact(4, tr("钓点", "Spot"), s.spot.name());
+        period_icon(s.period, rx + 44.0, ry + 4.0 + (1.0 - a) * 6.0);
+        // Tabs and their content.
+        let tabs = [tr("记录", "Record"), tr("习性", "Habits"), tr("笔记", "Notes")];
+        let (tx, ty, tw) = (x + 8.0, y + 120.0, w - 16.0);
+        for (i, label) in tabs.iter().enumerate() {
+            let bx = tx + i as f32 * 62.0;
+            let on = i == p.tab;
+            gfx::panel(bx, ty, 58.0, 16.0, if on { rgb(0x6a4a2a) } else { rgb(0xd8c08a) });
+            gfx::text(label, bx + 29.0, ty, 1.0, if on { CREAM } else { soft }, Align::Center);
+        }
+        gfx::rect(tx, ty + 16.0, tw, 1.0, rgb(0x6a4a2a));
+        let (cx, cy) = (tx + 2.0, ty + 22.0 + (1.0 - ease_out(p.tab_t)) * 8.0);
+        let ca = ease_out(p.tab_t) * reveal(0.15);
+        let col = fade(ink, ca);
+        let soft_a = fade(soft, ca);
+        match p.tab {
+            0 => {
+                if let Some(r) = self.save.fish.get(s.id).filter(|r| r.count > 0) {
+                    let big = |lab: &str, value: &str, col_x: f32| {
+                        gfx::text(lab, col_x, cy, 1.0, soft_a, Align::Left);
+                        gfx::text(value, col_x, cy + 14.0, 2.0, col, Align::Left);
+                    };
+                    big(tr("最长", "Longest"), &text::length(r.best_cm), cx);
+                    big(tr("最重", "Heaviest"), &text::weight(r.best_kg), cx + 100.0);
+                    big(tr("钓获", "Caught"), &format!("×{}", r.count), cx + 206.0);
+                    let first = format!(
+                        "{} {} · {}",
+                        tr("首次：", "First:"),
+                        text::day(r.first_day.max(1)),
+                        Spot::from_index(r.spot).name()
+                    );
+                    gfx::text(&first, cx, cy + 52.0, 1.0, soft_a, Align::Left);
+                    // A ruler: the record against the largest the species grows.
+                    let max = s.cm(s.max_kg);
+                    let rw = (r.best_cm / max).clamp(0.05, 1.0) * (tw - 8.0);
+                    gfx::rect(cx, cy + 47.0, tw - 8.0, 2.0, fade(rgb(0xd8c08a), ca));
+                    for k in 0..=10 {
+                        gfx::rect(
+                            cx + k as f32 * (tw - 8.0) / 10.0,
+                            cy + 45.0,
+                            1.0,
+                            if k % 5 == 0 { 4.0 } else { 2.0 },
+                            fade(soft, ca),
+                        );
+                    }
+                    gfx::rect(cx, cy + 47.0, rw * ease_out(p.tab_t), 2.0, fade(GOLD, ca));
+                } else {
+                    gfx::text(tr("还没有钓到过。", "Not caught yet."), cx, cy, 1.0, col, Align::Left);
+                    let hint = format!(
+                        "{} {}，{} {:.0}-{:.0} m，{} {:.1}-{:.1} m",
+                        tr("在", "Try"),
+                        s.spot.name(),
+                        tr("离岸", "out"),
+                        fish::reach(s).0,
+                        fish::reach(s).1,
+                        tr("水深", "deep"),
+                        s.habitat.depth.0,
+                        s.habitat.depth.1
+                    );
+                    gfx::paragraph(&hint, cx, cy + 18.0, tw - 8.0, 15.0, soft_a);
+                }
+            }
+            1 => {
+                let b = s.behavior;
+                let bars = [
+                    (tr("爆发", "Burst"), b.burst),
+                    (tr("耐力", "Stamina"), b.endurance),
+                    (tr("敏捷", "Agility"), b.agility),
+                    (tr("甩头", "Shake"), b.headshake),
+                    (tr("下潜", "Dive"), b.dive),
+                    (tr("跳跃", "Leap"), b.leap),
+                ];
+                for (i, (lab, v)) in bars.iter().enumerate() {
+                    let col_x = cx + (i / 3) as f32 * 144.0;
+                    let yy = cy + (i % 3) as f32 * 16.0;
+                    gfx::text(lab, col_x, yy, 1.0, soft_a, Align::Left);
+                    let bx = col_x + 40.0;
+                    gfx::rect(bx, yy + 6.0, 90.0, 5.0, fade(rgb(0xd8c08a), ca));
+                    let grow = ease_out((p.tab_t * 1.4 - i as f32 * 0.08).clamp(0.0, 1.0));
+                    let fill = (v / 100.0 * 88.0 * grow).round();
+                    let c = mix(GREEN, RED, v / 100.0);
+                    gfx::rect(bx + 1.0, yy + 7.0, fill, 3.0, fade(c, ca));
+                }
+                let (lo, hi) = fish::reach(s);
+                let line = format!(
+                    "{} {:.0}-{:.0} m · {} {:.1}-{:.1} m",
+                    tr("离岸", "Out"),
+                    lo,
+                    hi,
+                    tr("水深", "Depth"),
+                    s.habitat.depth.0,
+                    s.habitat.depth.1
+                );
+                gfx::text(&line, cx, cy + 50.0, 1.0, col, Align::Left);
+            }
+            _ => {
+                if known {
+                    gfx::paragraph(s.note(), cx, cy, tw - 8.0, 15.0, col);
+                    gfx::text(s.latin, x + w - 10.0, y + h - 18.0, 1.0, fade(soft, ca), Align::Right);
+                } else {
+                    gfx::text(tr("钓到后解锁笔记。", "Catch one to unlock its notes."), cx, cy, 1.0, col, Align::Left);
+                }
+            }
+        }
+        let _ = c;
+        let (_, _, _, _) = (left, right, 0, 0);
+        self.hint(&[("←→", tr("翻页", "Turn")), ("↑↓", tr("分页", "Tab")), ("B", tr("合上", "Close"))], c);
+    }
+
+    // ---- Tackle drawing -------------------------------------------------------------------------
+
+    fn draw_tackle(&self, _l: &sky::Light, c: &Controls) {
+        self.book_bg();
+        gfx::text_shadow(tr("渔具店", "Tackle Shop"), 12.0, 4.0, 1.0, CREAM, INK, Align::Left);
+        coins(self.save.coins, 316.0, 3.0);
+        let labels: Vec<&str> = SLOTS.iter().map(|s| s.name()).collect();
+        self.tabs(&labels, self.shop_slot, 58.0, 22.0, 168.0);
+        let ids = self.shop_ids();
+        let slot = SLOTS[self.shop_slot];
+        let rod = self.rig_rod();
+        let equipped = self.save.equipped(slot.key());
+        for (i, id) in ids.iter().enumerate() {
+            let col = (i % 3) as f32;
+            let row = (i / 3) as f32;
+            let (x, y, w, h) = (10.0 + col * 64.0, 46.0 + row * 58.0 - self.shop_scroll, 60.0, 54.0);
+            if y + h < 44.0 || y > 222.0 {
+                continue;
+            }
+            let sel = i == self.shop_sel;
+            let owned = self.save.owns(id);
+            let fits = slot == Slot::Rod || gear::fits(rod, id);
+            gfx::bevel(
+                x,
+                y,
+                w,
+                h,
+                if owned { rgb(0x3a2e20) } else { rgb(0x2a2319) },
+                if sel { GOLD } else { rgb(0x3a2a18) },
+            );
+            item_art(slot, id, x + w / 2.0, y + h / 2.0 - 3.0, 0.62, self.time, sel);
+            if Some(*id) == equipped {
+                gfx::rect(x + 4.0, y + 4.0, 7.0, 7.0, GREEN);
+                gfx::rect(x + 6.0, y + 6.0, 3.0, 3.0, rgb(0xFFFFFF));
+            }
+            if !owned {
+                gfx::rect(x + 3.0, y + h - 13.0, w - 6.0, 10.0, rgb(0x302b25));
+                gfx::circle(x + 9.0, y + h - 8.0, 3.0, GOLD);
+                gfx::tiny(&text::coins(gear::price(id)), x + w - 5.0, y + h - 11.0, 1.0, GOLD, Align::Right);
+            } else if !fits {
+                gfx::rect(x + 3.0, y + h - 13.0, w - 6.0, 10.0, rgb(0x5a2a20));
+                gfx::tiny("NOT FIT", x + w / 2.0, y + h - 11.0, 1.0, CREAM, Align::Center);
+            }
+            if sel {
+                gfx::frame(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 1.0, CREAM);
+            }
+        }
+        let (left, _, right, _) = gfx::edges();
+        gfx::rect(left, 40.0, 204.0 - left, 4.0, rgb(0x5a3a20));
+        let _ = right;
+        // The detail panel.
+        let id = ids[self.shop_sel];
+        let (px, py, pw, ph) = (206.0, 44.0, 106.0, 178.0);
+        gfx::bevel(px, py, pw, ph, rgb(0xeedcae), rgb(0xa47c4c));
+        gfx::bands(px + 4.0, py + 4.0, pw - 8.0, 56.0, rgb(0x3a5068), rgb(0x1c2a3a), 3);
+        item_art(slot, id, px + pw / 2.0, py + 30.0, if slot == Slot::Rod { 1.0 } else { 1.3 }, self.time, true);
+        let ink = rgb(0x3a2a1a);
+        let soft = rgb(0x7a5a3a);
+        let mut yy = py + 63.0;
+        for line in gfx::wrap(gear::name(id), pw - 10.0, 1.0).iter().take(2) {
+            gfx::text(line, px + 5.0, yy, 1.0, ink, Align::Left);
+            yy += 13.0;
+        }
+        for (lab, v, frac) in specs(slot, id) {
+            gfx::text(lab, px + 5.0, yy, 1.0, soft, Align::Left);
+            if let Some(f) = frac {
+                gfx::rect(px + 40.0, yy + 6.0, 60.0, 4.0, rgb(0xd8c08a));
+                gfx::rect(px + 40.0, yy + 6.0, (60.0 * f.clamp(0.0, 1.0)).round(), 4.0, rgb(0x6a8a3a));
+            } else {
+                gfx::text(&v, px + pw - 5.0, yy, 1.0, ink, Align::Right);
+            }
+            yy += 13.0;
+        }
+        let owned = self.save.owns(id);
+        let fits = slot == Slot::Rod || gear::fits(rod, id);
+        let (label, col) = if Some(id) == equipped {
+            (tr("使用中", "In use").to_string(), GREEN)
+        } else if !owned {
+            (
+                format!("{} {}", tr("购买", "Buy"), text::coins(gear::price(id))),
+                if self.save.coins >= gear::price(id) { GOLD } else { MUTED },
+            )
+        } else if !fits {
+            (tr("不配套", "Doesn't fit").to_string(), RED)
+        } else {
+            (tr("装备", "Equip").to_string(), CREAM)
+        };
+        gfx::bevel(px + 6.0, py + ph - 22.0, pw - 12.0, 18.0, shade(col, 0.45), col);
+        gfx::text(&label, px + pw / 2.0, py + ph - 21.0, 1.0, CREAM, Align::Center);
+        self.hint(
+            &[("A", tr("购买/装备", "Buy / equip")), ("L1 R1", tr("分类", "Kind")), ("B", tr("返回", "Back"))],
+            c,
+        );
+    }
+}
+
+/// A row of 1–5 pixel stars.
+fn stars(n: u8, x: f32, y: f32, lit: bool) {
+    for i in 0..5 {
+        let sx = x + i as f32 * 8.0;
+        let c = if i < n as i32 && lit {
+            GOLD
+        } else if i < n as i32 {
+            rgb(0x5a4a38)
+        } else {
+            rgb(0x3a2e22)
+        };
+        gfx::rect(sx + 2.0, y, 1.0, 1.0, c);
+        gfx::rect(sx + 1.0, y + 1.0, 3.0, 1.0, c);
+        gfx::rect(sx, y + 2.0, 5.0, 1.0, c);
+        gfx::rect(sx + 1.0, y + 3.0, 3.0, 1.0, c);
+        gfx::rect(sx, y + 4.0, 2.0, 1.0, c);
+        gfx::rect(sx + 3.0, y + 4.0, 2.0, 1.0, c);
+    }
+}
+
+/// Coins in the top-right corner: a pixel coin and the count.
+fn coins(n: u32, right: f32, y: f32) {
+    let s = text::coins(n);
+    let w = gfx::tiny_width(&s, 1.0) + 20.0;
+    gfx::bevel(right - w, y, w, 16.0, fade(PANEL, 0.85), DARKWOOD);
+    gfx::circle(right - w + 8.0, y + 8.0, 4.0, rgb(0xc88a20));
+    gfx::circle(right - w + 8.0, y + 7.0, 3.0, GOLD);
+    gfx::rect(right - w + 7.0, y + 5.0, 1.0, 3.0, rgb(0xffe8a0));
+    gfx::tiny(&s, right - 5.0, y + 5.0, 1.0, CREAM, Align::Right);
+}
+
+/// "+46" in coins, counting up.
+fn coins_inline(n: u32, x: f32, y: f32, t: f32) {
+    let shown = ((t / 0.8).min(1.0) * n as f32).round() as u32;
+    let s = format!("+{}", text::coins(shown));
+    let w = gfx::tiny_width(&s, 2.0);
+    gfx::circle(x - w / 2.0 - 8.0, y + 6.0, 5.0, rgb(0xc88a20));
+    gfx::circle(x - w / 2.0 - 8.0, y + 5.0, 4.0, GOLD);
+    gfx::tiny(&s, x + 4.0, y, 2.0, rgb(0x8a5a10), Align::Center);
+}
+
+fn weather_icon(l: &sky::Light, x: f32, y: f32, time: f32) {
+    gfx::bevel(x, y - 2.0, 30.0, 18.0, fade(PANEL, 0.8), DARKWOOD);
+    let (cx, cy) = (x + 9.0, y + 7.0);
+    if l.night > 0.5 {
+        gfx::circle(cx, cy, 4.0, rgb(0xe8ecff));
+        gfx::circle(cx + 2.0, cy - 1.0, 3.0, PANEL);
+    } else {
+        gfx::circle(cx, cy, 3.0, GOLD);
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2 + time * 0.5;
+            gfx::px(cx + a.cos() * 5.0, cy + a.sin() * 5.0, GOLD);
+        }
+    }
+    if l.cloud > 0.3 {
+        gfx::ellipse(cx + 3.0, cy + 3.0, 5.0, 2.0, rgb(0xd8dce0));
+    }
+    for i in 0..l.wind.min(3) {
+        let yy = y + 3.0 + i as f32 * 4.0;
+        gfx::rect(x + 18.0, yy, 7.0 - i as f32, 1.0, rgb(0x91dfec));
+    }
+}
+
+fn period_icon(p: Period, x: f32, y: f32) {
+    match p {
+        Period::Day => {
+            gfx::circle(x, y, 3.0, GOLD);
+        }
+        Period::Twilight => {
+            gfx::circle(x, y + 1.0, 3.0, rgb(0xff9b54));
+            gfx::rect(x - 4.0, y + 2.0, 9.0, 2.0, rgb(0xeedcae));
+        }
+        Period::Night => {
+            gfx::circle(x, y, 3.0, rgb(0x8a98c8));
+            gfx::circle(x + 2.0, y - 1.0, 2.0, rgb(0xeedcae));
+        }
+    }
+}
+
+/// A shop item's model, centred at (x, y).
+fn item_art(slot: Slot, id: &str, x: f32, y: f32, k: f32, time: f32, live: bool) {
+    match slot {
+        Slot::Rod => {
+            if let Some(r) = gear::rod(id) {
+                let w = (40.0 + r.feet * 5.5).min(92.0) * k * 1.05;
+                art::rod(r, x - w / 2.0, y + 12.0 * k, w, 0.42);
+            }
+        }
+        Slot::Reel => {
+            if let Some(r) = gear::reel(id) {
+                art::reel(r, x, y + 2.0, k * 1.7);
+            }
+        }
+        Slot::Line => {
+            if let Some(l) = gear::line(id) {
+                art::spool(l, x, y, k * 1.4);
+            }
+        }
+        Slot::Lure => {
+            if let Some(l) = gear::lure(id) {
+                let wiggle = if live { (time * 6.0).sin() * 0.08 } else { 0.0 };
+                art::lure(l, x, y, 1.5 * k, wiggle, None);
+            }
+        }
+    }
+}
+
+/// Spec rows for the shop's panel: (label, value, or a 0..1 bar).
+fn specs(slot: Slot, id: &str) -> Vec<(&'static str, String, Option<f32>)> {
+    let mut v = Vec::new();
+    match slot {
+        Slot::Rod => {
+            if let Some(r) = gear::rod(id) {
+                v.push((tr("型号", "Model"), r.model.to_string(), None));
+                v.push((tr("长度", "Length"), r.length_label(), None));
+                v.push((tr("硬度", "Power"), format!("{} {}", r.label, r.action.label()), None));
+                v.push((tr("腰力", "Backbone"), String::new(), Some(r.power.stiffness() / 2.5)));
+                let kind = match r.style {
+                    crate::rod::Style::Lure => tr("路亚", "Lure"),
+                    crate::rod::Style::Float => tr("浮漂", "Float"),
+                    crate::rod::Style::Fly => tr("飞蝇", "Fly"),
+                };
+                v.push((tr("类型", "Kind"), kind.to_string(), None));
+            }
+        }
+        Slot::Reel => {
+            if let Some(r) = gear::reel(id) {
+                let kind = match r.kind {
+                    gear::ReelKind::Spin => tr("纺车", "Spinning"),
+                    gear::ReelKind::Bait => tr("水滴", "Baitcast"),
+                    gear::ReelKind::Round => tr("鼓轮", "Round"),
+                    gear::ReelKind::Fly => tr("飞蝇", "Fly"),
+                };
+                v.push((tr("型号", "Model"), r.model.to_string(), None));
+                v.push((tr("类型", "Kind"), kind.to_string(), None));
+                v.push((tr("卸力", "Drag"), r.drag_kg.map_or("—".to_string(), |d| format!("{d}kg")), None));
+                v.push((tr("速比", "Ratio"), format!("{:.1}:1", r.ratio), None));
+                v.push((tr("自重", "Weight"), format!("{}g", r.grams), None));
+            }
+        }
+        Slot::Line => {
+            if let Some(l) = gear::line(id) {
+                v.push((tr("拉力", "Strength"), String::new(), Some(l.strength / 2.2)));
+                v.push((tr("耐磨", "Abrasion"), String::new(), Some(l.abrasion / 2.2)));
+                v.push((tr("隐蔽", "Stealth"), String::new(), Some(l.stealth / 1.5)));
+                v.push((tr("型号", "Model"), l.model.to_string(), None));
+            }
+        }
+        Slot::Lure => {
+            if let Some(l) = gear::lure(id) {
+                let kind = match l.buoyancy {
+                    crate::rope::Buoyancy::Surface => tr("水面", "Topwater"),
+                    crate::rope::Buoyancy::Float => tr("浮水", "Floating"),
+                    crate::rope::Buoyancy::Suspend => tr("悬浮", "Suspending"),
+                    crate::rope::Buoyancy::SlowSink => tr("缓沉", "Slow sink"),
+                    crate::rope::Buoyancy::Sink => tr("沉水", "Sinking"),
+                };
+                let kind = match l.kind {
+                    gear::LureKind::Bait => tr("浮漂钓饵", "Float bait"),
+                    gear::LureKind::Fly => tr("毛钩", "Fly"),
+                    gear::LureKind::Lure => kind,
+                };
+                v.push((tr("类型", "Kind"), kind.to_string(), None));
+                v.push((tr("重量", "Weight"), format!("{}g", (l.grams * 10.0).round() / 10.0), None));
+                v.push((tr("长度", "Length"), format!("{}mm", (l.size_m * 1000.0).round()), None));
+                v.push((tr("型号", "Model"), l.model.to_string(), None));
+            }
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_save_gets_the_starter_rig_and_the_shop_sorts_owned_first() {
+        let app = App::new(Save::default(), None);
+        let rig = rig_from(&app.save);
+        assert_eq!(rig.rod.id, gear::STARTER[0]);
+        assert!(app.save.owns(gear::STARTER[3]));
+        let mut app = app;
+        app.shop_slot = 3;
+        let ids = app.shop_ids();
+        assert_eq!(ids[0], gear::STARTER[3]);
+    }
+
+    #[test]
+    fn equipping_a_float_rod_brings_an_owned_bait() {
+        let mut app = App::new(Save::default(), None);
+        app.save.owned.push("rod.reedbed45".into());
+        app.save.owned.push("lure.worm".into());
+        app.equip(Slot::Rod, "rod.reedbed45");
+        let rig = rig_from(&app.save);
+        assert_eq!((rig.rod.id, rig.lure.id), ("rod.reedbed45", "lure.worm"));
+    }
+}

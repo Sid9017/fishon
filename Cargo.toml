@@ -1,0 +1,26 @@
+[package]
+name = "fishon"
+description = "Fishon · 钓个鱼: cast with a flick of the stick and fish the sea, a wetland and a mountain stream on Gizlet handhelds."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "fishon"
+path = "src/main.rs"
+
+[features]
+# Gizlet OS: link Gizlet runtime 1's libraylib.so.600 (DRM, OpenGL ES 3)
+# instead of letting raylib-sys build a desktop raylib. See build.rs.
+# The handheld's controls come from evdev through gizlet-device-input.
+gizlet-os = ["raylib-sys/nobuild", "gizlet-device-input/evdev"]
+
+[dependencies]
+raylib-sys = "6.0"
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.4.2", features = ["raylib"] }
+
+[profile.release]
+lto = "thin"
+strip = true
