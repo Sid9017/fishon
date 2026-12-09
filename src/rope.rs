@@ -395,8 +395,8 @@ impl Line {
                 }
             }
             if !self.landed {
-                for i in 1..n.saturating_sub(1) {
-                    self.p[i].y = self.p[i].y.max(0.0);
+                for q in self.p.iter_mut().take(n.saturating_sub(1)).skip(1) {
+                    q.y = q.y.max(0.0);
                 }
             } else if !self.retrieving_started {
                 let y = &mut self.p[n - 1].y;

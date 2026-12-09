@@ -637,7 +637,7 @@ impl App {
         // Keep the selected row in view.
         let row = (self.book_sel / cols) as f32 * (Self::CARD_H + 4.0);
         let target =
-            (row - (Self::CARD_H + 4.0)).clamp(0.0, (n.div_ceil(cols) as f32 * (Self::CARD_H + 4.0) - 168.0).max(0.0));
+            (row - (Self::CARD_H + 4.0)).clamp(0.0, (n.div_ceil(cols) as f32 * (Self::CARD_H + 4.0) - 164.0).max(0.0));
         self.book_scroll += (target - self.book_scroll) * (1.0 - (-dt * 14.0).exp());
         if c.pressed(Button::A) {
             self.sfx(Sfx::Page);
@@ -1049,9 +1049,12 @@ impl App {
         }
         let (name, sub) = match haul {
             Haul::Fish { species, kg, cm } => {
-                let s = (180.0 / 46.0 * (cm / 80.0).clamp(0.45, 1.0)).min(3.6);
+                // As large as the window allows, flopping included, then smaller for small fish.
+                let frame = (x + 8.0, y + 24.0, w - 16.0, 70.0);
+                let (_, _, full) = art::fit_fish(species, frame, 6.0, 4.0, 3.6);
+                let (fx, fy, s) = art::fit_fish(species, frame, 6.0, 4.0, full * (cm / 80.0).clamp(0.45, 1.0));
                 let flop = (t * 10.0).sin() * 4.0 * (1.0 - (t / 1.5).min(1.0));
-                art::fish(species, 160.0, y + 58.0, s, 0.0, t * 6.0, flop, None);
+                art::fish(species, fx, fy, s, 0.0, t * 6.0, flop, None);
                 (species.name(), format!("{} · {}", text::length(*cm), text::weight(*kg)))
             }
             Haul::Junk { junk } => {
@@ -1066,14 +1069,14 @@ impl App {
             coins_inline(value, 160.0, y + 142.0, t);
             if new && t > 0.5 {
                 let s = ease_back((t - 0.5) * 3.0);
-                let (sx, sy) = (x + w - 34.0, y + 34.0);
+                let (sx, sy) = (x + w - 34.0, y + 12.0);
                 gfx::bevel(sx - 22.0 * s, sy - 9.0 * s, 44.0 * s, 18.0 * s, RED, rgb(0x7a1a10));
                 if s > 0.8 {
                     gfx::text(tr("新发现", "NEW!"), sx, sy - 8.0, 1.0, CREAM, Align::Center);
                 }
             } else if best && t > 0.5 {
-                gfx::bevel(x + w - 60.0, y + 26.0, 50.0, 18.0, GOLD, rgb(0x7a5a10));
-                gfx::text(tr("新纪录", "Record!"), x + w - 35.0, y + 27.0, 1.0, INK, Align::Center);
+                gfx::bevel(x + w - 60.0, y + 4.0, 50.0, 18.0, GOLD, rgb(0x7a5a10));
+                gfx::text(tr("新纪录", "Record!"), x + w - 35.0, y + 5.0, 1.0, INK, Align::Center);
             }
         }
         if t > 1.2 {
@@ -1147,6 +1150,8 @@ impl App {
         let names: Vec<&str> = SPOTS.iter().map(|s| s.name()).collect();
         self.tabs(&names, self.book_spot.index() as usize, 70.0, 22.0, 180.0);
         let water = scene::water_colors(self.book_spot, &sky::light(10.0, 0.0, 1));
+        let (left, _, right, _) = gfx::edges();
+        gfx::clip(left, 44.0, right - left, 164.0);
         for (i, s) in list.iter().enumerate() {
             let (x, y, w, h) = self.card_rect(i);
             if y + h < 44.0 || y > 222.0 {
@@ -1162,15 +1167,16 @@ impl App {
                 if known { mix(water.0, water.1, 0.4) } else { rgb(0x2a2319) },
                 if sel { GOLD } else { rgb(0x3a2a18) },
             );
-            let sc = 0.95 * if s.shape == fish::Shape::Ribbon || s.shape == fish::Shape::Long { 0.85 } else { 1.0 };
+            // The fish fits above the stars, tail sway included.
+            let (fx, fy, sc) = art::fit_fish(s, (x + 1.0, y + 1.0, w - 2.0, h - 12.0), 2.0, 0.0, 1.1);
             let sway = if sel { self.time * 8.0 } else { 0.0 };
             if known {
-                art::fish(s, x + w / 2.0 - 1.0, y + 21.0, sc, 0.0, sway, 0.0, None);
+                art::fish(s, fx, fy, sc, 0.0, sway, 0.0, None);
                 let n = self.save.fish[s.id].count;
                 gfx::tiny(&format!("{n}"), x + w - 4.0, y + h - 10.0, 1.0, CREAM, Align::Right);
             } else {
-                art::shadow(s, x + w / 2.0 - 1.0, y + 21.0, sc, 0.0, 0.0, rgb(0x15110c));
-                gfx::tiny("?", x + w / 2.0, y + 17.0, 1.0, rgb(0x5a4a38), Align::Center);
+                art::shadow(s, fx, fy, sc, 0.0, 0.0, rgb(0x15110c));
+                gfx::tiny("?", x + w / 2.0, y + (h - 12.0) / 2.0 - 3.0, 1.0, rgb(0x5a4a38), Align::Center);
             }
             stars(s.rarity(), x + 4.0, y + h - 9.0, known);
             if sel {
@@ -1178,8 +1184,7 @@ impl App {
                 gfx::frame(x - 1.0 - pulse, y - 1.0 - pulse, w + 2.0 + 2.0 * pulse, h + 2.0 + 2.0 * pulse, 1.0, CREAM);
             }
         }
-        // Cover the grid's top and bottom edges.
-        let (left, _, right, _) = gfx::edges();
+        gfx::unclip();
         gfx::rect(left, 40.0, right - left, 4.0, rgb(0x5a3a20));
         let sel = list[self.book_sel];
         let name = if self.known(sel) { sel.name() } else { "？？？" };
@@ -1214,15 +1219,12 @@ impl App {
         let reveal = |delay: f32| ease_out((p.t - 0.24 - delay) / 0.25);
         let ink = rgb(0x3a2a1a);
         let soft = rgb(0x7a5a3a);
-        // The page slides when flipping to a neighbour.
-        let slide = (1.0 - ease_out(p.flip_t)) * p.flip * 40.0;
-        let (x, y) = (x + slide, y);
         // Header: name, English name, rarity.
         let name = if known { s.name() } else { "？？？" };
         gfx::text(name, x + 10.0, y + 4.0, 1.0, ink, Align::Left);
         let other = if text::english() { s.zh } else { s.en };
         if known {
-            gfx::text(other, x + 12.0 + gfx::measure(name, 1.0), y + 4.0, 1.0, soft, Align::Left);
+            gfx::text(other, x + 16.0 + gfx::measure(name, 1.0), y + 4.0, 1.0, soft, Align::Left);
         }
         stars(s.rarity(), x + w - 46.0, y + 8.0, true);
         gfx::rect(x + 8.0, y + 21.0, w - 16.0, 1.0, rgb(0xb8986a));
@@ -1248,20 +1250,28 @@ impl App {
                 1.0,
                 mix(rgb(0x3e7a3a), water.1, 0.3),
             );
-            gfx::ellipse(bx + 12.0, iy + ih - 3.0, 5.0, 2.0, mix(rgb(0x6a6a5a), water.1, 0.4));
+            if k < 6 {
+                gfx::ellipse(bx + 12.0, iy + ih - 4.0, 5.0, 2.0, mix(rgb(0x6a6a5a), water.1, 0.4));
+            }
         }
         for k in 0..6 {
             let bx = ix + 12.0 + ((k * 61) % 150) as f32;
-            let by = iy + ih - ((self.time * 14.0 + k as f32 * 15.0) % ih);
+            let by = iy + ih - 4.0 - ((self.time * 14.0 + k as f32 * 15.0) % (ih - 8.0));
             gfx::ring(bx, by, 1.0 + (k % 2) as f32, 1.0 + (k % 2) as f32, fade(rgb(0xFFFFFF), 0.45));
         }
+        // The fish grows into the frame and drifts in the space it leaves, never past the frame.
         let swim = reveal(0.05);
-        // Nose to tail fin spans about 60 art units: fill the box with a margin.
-        let size = 136.0 / 62.0 * if matches!(s.shape, fish::Shape::Ribbon | fish::Shape::Long) { 0.82 } else { 1.0 };
-        let fx = ix + iw / 2.0 - 10.0 + (1.0 - swim) * 140.0;
-        let fy = iy + ih / 2.0 + (self.time * 1.3).sin() * 2.0;
+        let flex = 1.5;
+        let frame = (ix, iy, iw, ih);
+        let (_, _, full) = art::fit_fish(s, frame, 6.0, flex, 4.0);
+        let (fx, fy, size) = art::fit_fish(s, frame, 6.0, flex, full * (0.6 + 0.4 * swim));
+        let (l, t, r, b) = art::fish_bounds(s, flex);
+        let slack_x = ((iw - 12.0 - 2.0 - (r - l) * size) / 2.0).max(0.0);
+        let slack_y = ((ih - 12.0 - 2.0 - (b - t) * size) / 2.0).max(0.0);
+        let fx = fx + (self.time * 0.5).sin() * slack_x.min(10.0);
+        let fy = fy + (self.time * 1.3).sin() * slack_y.min(2.0);
         if known {
-            art::fish(s, fx, fy, size, 0.0, self.time * 5.0, (self.time * 2.0).sin() * 1.5, None);
+            art::fish(s, fx, fy, size, 0.0, self.time * 5.0, (self.time * 2.0).sin() * flex, None);
         } else {
             art::shadow(s, fx, fy, size, 0.0, self.time * 5.0, mix(water.1, rgb(0x000000), 0.5));
         }
@@ -1269,27 +1279,14 @@ impl App {
         // Facts beside the illustration.
         let (rx, ry) = (x + 192.0, y + 26.0);
         let a = reveal(0.1);
-        let fact = |row: usize, label: &str, value: &str| {
+        for (row, (label, value, icon)) in facts(s).iter().enumerate() {
             let yy = ry + row as f32 * 18.0 + (1.0 - a) * 6.0;
             gfx::text(label, rx, yy, 1.0, fade(soft, a), Align::Left);
             gfx::text(value, x + w - 10.0, yy, 1.0, fade(ink, a), Align::Right);
-        };
-        let period = match s.period {
-            Period::Day => tr("白天", "Day"),
-            Period::Twilight => tr("晨昏", "Dawn, dusk"),
-            Period::Night => tr("夜间", "Night"),
-        };
-        let diet = match s.habitat.diet {
-            fish::Diet::Predator => tr("掠食", "Hunter"),
-            fish::Diet::Grazer => tr("素食", "Grazer"),
-            fish::Diet::Mixed => tr("杂食", "Omnivore"),
-        };
-        fact(0, tr("活跃", "Active"), period);
-        fact(1, tr("食性", "Diet"), diet);
-        fact(2, tr("体长", "Size"), &format!("{}-{}cm", s.cm(s.min_kg), s.cm(s.max_kg)));
-        fact(3, tr("单价", "Price"), &format!("{}/kg", s.coins_per_kg));
-        fact(4, tr("钓点", "Spot"), s.spot.name());
-        period_icon(s.period, rx + 44.0, ry + 4.0 + (1.0 - a) * 6.0);
+            if *icon {
+                period_icon(s.period, x + w - 16.0 - gfx::measure(value, 1.0), yy + 6.0);
+            }
+        }
         // Tabs and their content.
         let tabs = [tr("记录", "Record"), tr("习性", "Habits"), tr("笔记", "Notes")];
         let (tx, ty, tw) = (x + 8.0, y + 120.0, w - 16.0);
@@ -1307,13 +1304,22 @@ impl App {
         match p.tab {
             0 => {
                 if let Some(r) = self.save.fish.get(s.id).filter(|r| r.count > 0) {
-                    let big = |lab: &str, value: &str, col_x: f32| {
-                        gfx::text(lab, col_x, cy, 1.0, soft_a, Align::Left);
-                        gfx::text(value, col_x, cy + 14.0, 2.0, col, Align::Left);
+                    // Three columns: length at the left, weight in the middle, count against the right edge.
+                    let (len, kg, n) = (text::length(r.best_cm), text::weight(r.best_kg), format!("×{}", r.count));
+                    let right = tx + tw - 4.0;
+                    let mid = cx + 100.0;
+                    let fits = |k: f32| {
+                        gfx::measure(&len, k) + 8.0 <= mid - cx
+                            && mid + gfx::measure(&kg, k) + 8.0 <= right - gfx::measure(&n, k)
                     };
-                    big(tr("最长", "Longest"), &text::length(r.best_cm), cx);
-                    big(tr("最重", "Heaviest"), &text::weight(r.best_kg), cx + 100.0);
-                    big(tr("钓获", "Caught"), &format!("×{}", r.count), cx + 206.0);
+                    let k = if fits(2.0) { 2.0 } else { 1.0 };
+                    let vy = if k == 2.0 { cy + 14.0 } else { cy + 20.0 };
+                    gfx::text(tr("最长", "Longest"), cx, cy, 1.0, soft_a, Align::Left);
+                    gfx::text(&len, cx, vy, k, col, Align::Left);
+                    gfx::text(tr("最重", "Heaviest"), mid, cy, 1.0, soft_a, Align::Left);
+                    gfx::text(&kg, mid, vy, k, col, Align::Left);
+                    gfx::text(tr("钓获", "Caught"), right, cy, 1.0, soft_a, Align::Right);
+                    gfx::text(&n, right, vy, k, col, Align::Right);
                     let first = format!(
                         "{} {} · {}",
                         tr("首次：", "First:"),
@@ -1386,12 +1392,21 @@ impl App {
             }
             _ => {
                 if known {
-                    gfx::paragraph(s.note(), cx, cy, tw - 8.0, 15.0, col);
-                    gfx::text(s.latin, x + w - 10.0, y + h - 18.0, 1.0, fade(soft, ca), Align::Right);
+                    // The Latin name, then the note: at most three lines (FISHON_CHECK_TEXT=1 measures them).
+                    gfx::text(s.latin, cx, cy - 2.0, 1.0, fade(soft, ca), Align::Left);
+                    gfx::paragraph(s.note(), cx, cy + 14.0, tw - 8.0, 14.0, col);
                 } else {
                     gfx::text(tr("钓到后解锁笔记。", "Catch one to unlock its notes."), cx, cy, 1.0, col, Align::Left);
                 }
             }
+        }
+        // Turning to a neighbour: a sheet of paper wipes across the page, inside its border.
+        if p.flip_t < 1.0 {
+            let cover = ((1.0 - ease_out(p.flip_t)) * (w - 8.0)).round();
+            let wx = if p.flip > 0.0 { x + w - 4.0 - cover } else { x + 4.0 };
+            gfx::rect(wx, y + 3.0, cover, h - 6.0, rgb(0xeedcae));
+            let edge = if p.flip > 0.0 { wx } else { wx + cover - 1.0 };
+            gfx::rect(edge, y + 3.0, 1.0, h - 6.0, rgb(0xb8986a));
         }
         let _ = c;
         let (_, _, _, _) = (left, right, 0, 0);
@@ -1410,6 +1425,8 @@ impl App {
         let slot = SLOTS[self.shop_slot];
         let rod = self.rig_rod();
         let equipped = self.save.equipped(slot.key());
+        let (left, _, _, _) = gfx::edges();
+        gfx::clip(left, 44.0, 204.0 - left, 180.0);
         for (i, id) in ids.iter().enumerate() {
             let col = (i % 3) as f32;
             let row = (i / 3) as f32;
@@ -1445,15 +1462,22 @@ impl App {
                 gfx::frame(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 1.0, CREAM);
             }
         }
-        let (left, _, right, _) = gfx::edges();
+        gfx::unclip();
         gfx::rect(left, 40.0, 204.0 - left, 4.0, rgb(0x5a3a20));
-        let _ = right;
         // The detail panel.
         let id = ids[self.shop_sel];
         let (px, py, pw, ph) = (206.0, 44.0, 106.0, 178.0);
         gfx::bevel(px, py, pw, ph, rgb(0xeedcae), rgb(0xa47c4c));
         gfx::bands(px + 4.0, py + 4.0, pw - 8.0, 56.0, rgb(0x3a5068), rgb(0x1c2a3a), 3);
-        item_art(slot, id, px + pw / 2.0, py + 30.0, if slot == Slot::Rod { 1.0 } else { 1.3 }, self.time, true);
+        item_art(
+            slot,
+            id,
+            px + pw / 2.0,
+            py + 30.0,
+            if matches!(slot, Slot::Rod | Slot::Reel) { 1.0 } else { 1.3 },
+            self.time,
+            true,
+        );
         let ink = rgb(0x3a2a1a);
         let soft = rgb(0x7a5a3a);
         let mut yy = py + 63.0;
@@ -1492,6 +1516,45 @@ impl App {
             c,
         );
     }
+}
+
+/// The book page's fact column for a species: (label, value, has the period icon).
+/// Each value is shortened when the long form would run into its label.
+pub fn facts(s: &Species) -> Vec<(&'static str, String, bool)> {
+    // The column is 102 pixels (x+192 to x+294); keep 6 pixels between label and value, 12 for an icon.
+    const COLUMN: f32 = 102.0;
+    let pick = |label: &str, long: String, short: String, icon: bool| {
+        let room = COLUMN - gfx::measure(label, 1.0) - 6.0 - if icon { 12.0 } else { 0.0 };
+        if gfx::measure(&long, 1.0) <= room {
+            long
+        } else {
+            short
+        }
+    };
+    let (period, period_short) = match s.period {
+        Period::Day => (tr("白天", "Day"), tr("白天", "Day")),
+        Period::Twilight => (tr("晨昏", "Dawn, dusk"), tr("晨昏", "Dusk")),
+        Period::Night => (tr("夜间", "Night"), tr("夜间", "Night")),
+    };
+    let diet = match s.habitat.diet {
+        fish::Diet::Predator => tr("掠食", "Hunter"),
+        fish::Diet::Grazer => tr("素食", "Grazer"),
+        fish::Diet::Mixed => tr("杂食", "Omnivore"),
+    };
+    let size = format!("{}-{}cm", s.cm(s.min_kg), s.cm(s.max_kg));
+    let spot_short = match s.spot {
+        Spot::Sea => tr("海湾", "Bay"),
+        Spot::Wetland => tr("湿地", "Wetland"),
+        Spot::Stream => tr("溪流", "Stream"),
+    };
+    let rows = [
+        (tr("活跃", "Active"), period.to_string(), period_short.to_string(), true),
+        (tr("食性", "Diet"), diet.to_string(), diet.to_string(), false),
+        (tr("体长", "Size"), size.clone(), size, false),
+        (tr("单价", "Price"), format!("{}/kg", s.coins_per_kg), format!("{}", s.coins_per_kg), false),
+        (tr("钓点", "Spot"), s.spot.name().to_string(), spot_short.to_string(), false),
+    ];
+    rows.into_iter().map(|(label, long, short, icon)| (label, pick(label, long, short, icon), icon)).collect()
 }
 
 /// A row of 1–5 pixel stars.
@@ -1578,7 +1641,8 @@ fn item_art(slot: Slot, id: &str, x: f32, y: f32, k: f32, time: f32, live: bool)
     match slot {
         Slot::Rod => {
             if let Some(r) = gear::rod(id) {
-                let w = (40.0 + r.feet * 5.5).min(92.0) * k * 1.05;
+                // Long rods stop short of the card's edges.
+                let w = (40.0 + r.feet * 5.5).min(84.0) * k * 1.05;
                 art::rod(r, x - w / 2.0, y + 12.0 * k, w, 0.42);
             }
         }

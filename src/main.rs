@@ -7,6 +7,7 @@
 //! - `GIZLET_INPUT_CONFIG`, `GIZLET_SWAP_AB`: the player's controls (gizlet-device-input).
 //! - `FISHON_WINDOW=WxH`: the desktop window size. `FISHON_MUTE=1`: no sound.
 //! - `FISHON_AUTOPILOT=1`: the angler fishes by itself. `FISHON_RICH=1`: plenty of coins.
+//! - `FISHON_CHECK_TEXT=1`: print how many lines each fish note wraps to on its book page, and exit.
 //! - `FISHON_PROFILE=1`: every 3 s print the frame time and the most vertices a frame drew.
 //! - `FISHON_CAPTURE=FILE.png` with `FISHON_SCENE` (`title`, `spots`, `sea`, `wetland`,
 //!   `stream`, `cast`, `fight`, `card`, `book`, `page`, `tackle`, `night`, and the Store's `icon` and `cover`) and
@@ -178,6 +179,25 @@ fn main() {
     let icon = capture.is_some() && std::env::var("FISHON_SCENE").is_ok_and(|s| s == "icon");
     // Every glyph the game shows, rasterized before the first frame.
     gfx::seed(seed_text().iter().map(String::as_str));
+    if env_on("FISHON_CHECK_TEXT") {
+        // How many lines each note wraps to on the book page (288 pixels wide).
+        for english in [false, true] {
+            text::set_english(english);
+            for s in fish::SPECIES {
+                let n = gfx::wrap(s.note(), 280.0, 1.0).len();
+                println!("{} {} {n} {}", if english { "en" } else { "zh" }, s.id, gfx::measure(s.latin, 1.0));
+                // Every fact must leave its label 6 pixels clear (12 more for the period icon).
+                for (label, value, icon) in app::facts(s) {
+                    let used =
+                        gfx::measure(label, 1.0) + 6.0 + if icon { 12.0 } else { 0.0 } + gfx::measure(&value, 1.0);
+                    if used > 102.0 {
+                        println!("OVERLAP {} {label} {value} {used}", s.id);
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     let profile = env_on("FISHON_PROFILE");
     let (mut window_start, mut frames, mut sum, mut worst, mut most) = (0.0f64, 0u32, 0.0f32, 0.0f32, 0usize);
@@ -359,25 +379,55 @@ fn setup_capture(app: &mut App, _c: &input::Controls) -> u32 {
             step(app, &mut c, 1.6);
         }
         "book" | "page" => {
-            for s in fish::SPECIES.iter().step_by(3) {
+            // FISHON_FISH picks the page; FISHON_ALL=1 fills the whole book; FISHON_BOOK picks the spot.
+            let only = std::env::var("FISHON_FISH").ok();
+            let all = env_on("FISHON_ALL");
+            for s in fish::SPECIES.iter().step_by(if all { 1 } else { 3 }) {
                 app.save.record(s.id, s.cm((s.min_kg + s.max_kg) / 2.0), (s.min_kg + s.max_kg) / 2.0, s.spot.index());
             }
             app.go(Screen::Book);
-            app.book_sel = 6;
+            app.book_spot = match std::env::var("FISHON_BOOK").as_deref() {
+                Ok("wetland") => scene::Spot::Wetland,
+                Ok("stream") => scene::Spot::Stream,
+                _ => scene::Spot::Sea,
+            };
+            app.book_sel = std::env::var("FISHON_SEL")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(if app.book_spot == scene::Spot::Sea { 6 } else { 0 });
             step(app, &mut c, 0.5);
+            let tab: usize = std::env::var("FISHON_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
             if scene == "page" {
-                app.open_book_at("sea.seabass");
+                if let Some(id) = &only {
+                    app.save.record(id, 999.0, 999.0, 0);
+                }
+                app.open_book_at(only.as_deref().unwrap_or("sea.seabass"));
+                if let Some(p) = &mut app.page {
+                    p.tab = tab.min(2);
+                }
                 step(app, &mut c, 1.2);
             }
         }
         "tackle" => {
             app.save.coins = 640;
             app.go(Screen::Tackle);
-            app.shop_slot = 1;
-            app.shop_sel = 4;
+            app.shop_slot = std::env::var("FISHON_SLOT").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+            app.shop_sel = std::env::var("FISHON_SEL").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
             step(app, &mut c, 0.5);
         }
         "icon" => {}
+        "haul" => {
+            // The catch card for FISHON_FISH at its largest.
+            let id = std::env::var("FISHON_FISH").unwrap_or_else(|_| "sea.seabass".into());
+            let s = fish::by_id(&id).expect("FISHON_FISH names a species");
+            app.start_fishing(s.spot);
+            app.sim.haul = Some(sim::Haul::Fish { species: s, kg: s.max_kg, cm: s.cm(s.max_kg) });
+            app.sim.state = sim::State::Landed;
+            app.sim.landing_clock = 0.9;
+            app.sim.line = None;
+            app.card = Some((true, false, s.value(s.max_kg)));
+            step(app, &mut c, 0.4);
+        }
         "cover" => {
             app.poster = true;
             step(app, &mut c, 1.0);

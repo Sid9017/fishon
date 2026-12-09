@@ -9,6 +9,24 @@ use crate::gfx::{self, mix, rgb, shade};
 use crate::rod::Style;
 use raylib_sys::Color;
 
+thread_local! {
+    /// While measuring, the art's extent instead of drawing it: (left, top, right, bottom).
+    static MEASURE: std::cell::Cell<Option<(f32, f32, f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+fn measuring() -> bool {
+    MEASURE.with(|m| m.get().is_some())
+}
+
+/// Grows the measured extent by a point and a half-width `pad`.
+fn grow(x: f32, y: f32, pad: f32) {
+    MEASURE.with(|m| {
+        if let Some((l, t, r, b)) = m.get() {
+            m.set(Some((l.min(x - pad), t.min(y - pad), r.max(x + pad), b.max(y + pad))));
+        }
+    });
+}
+
 const INK: Color = rgb(0x102532);
 const WHITE: Color = rgb(0xf7ffff);
 const CREAM: Color = rgb(0xf3dfad);
@@ -37,15 +55,28 @@ impl Xf {
     }
     fn fill(&self, pts: &[(f32, f32)], c: Color, tint: Option<Color>) {
         let v: Vec<(f32, f32)> = pts.iter().map(|&(a, b)| self.p(a, b)).collect();
+        if measuring() {
+            v.iter().for_each(|&(x, y)| grow(x, y, 0.0));
+            return;
+        }
         gfx::fill(&v, tint.unwrap_or(c));
     }
     fn line(&self, a: f32, b: f32, c: f32, d: f32, col: Color, tint: Option<Color>) {
         let (p, q) = (self.p(a, b), self.p(c, d));
+        if measuring() {
+            grow(p.0, p.1, 0.5);
+            grow(q.0, q.1, 0.5);
+            return;
+        }
         let w = (self.scale * 0.9).max(1.0).round();
         gfx::stroke(p.0, p.1, q.0, q.1, w, tint.unwrap_or(col));
     }
     fn dot(&self, a: f32, b: f32, size: f32, c: Color, tint: Option<Color>) {
         let (px, py) = self.p(a + size / 2.0, b + size / 2.0);
+        if measuring() {
+            grow(px, py, size / 2.0);
+            return;
+        }
         let s = (size * self.scale).max(1.0).round();
         gfx::rect((px - s / 2.0).round(), (py - s / 2.0).round(), s, s, tint.unwrap_or(c));
     }
@@ -445,6 +476,31 @@ pub fn fish(s: &Species, x: f32, y: f32, scale: f32, angle: f32, phase: f32, fle
         }
         _ => {}
     }
+}
+
+/// How far a fish drawing reaches, in art units around its drawing point:
+/// (left, top, right, bottom), with the tail's sway and a flop of `flex` either way.
+pub fn fish_bounds(s: &Species, flex: f32) -> (f32, f32, f32, f32) {
+    MEASURE.with(|m| m.set(Some((f32::MAX, f32::MAX, f32::MIN, f32::MIN))));
+    for phase in [std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
+        for f in [-flex, 0.0, flex] {
+            fish(s, 0.0, 0.0, 1.0, 0.0, phase, f, None);
+        }
+    }
+    MEASURE.with(|m| m.take()).unwrap()
+}
+
+/// Where and how large to draw a fish so all of it, swaying and flopping by
+/// `flex`, stays inside the box (x, y, w, h) with `margin` pixels to spare,
+/// never larger than `max_scale`. Returns (x, y, scale) for `fish`.
+pub fn fit_fish(s: &Species, bx: (f32, f32, f32, f32), margin: f32, flex: f32, max_scale: f32) -> (f32, f32, f32) {
+    let (l, t, r, b) = fish_bounds(s, flex);
+    let (w, h) = (bx.2 - 2.0 * margin, bx.3 - 2.0 * margin);
+    // Strokes are at least one pixel wide whatever the scale: keep a pixel spare.
+    let scale = ((w - 2.0) / (r - l)).min((h - 2.0) / (b - t)).min(max_scale).max(0.05);
+    let x = bx.0 + bx.2 / 2.0 - (l + r) / 2.0 * scale;
+    let y = bx.1 + bx.3 / 2.0 - (t + b) / 2.0 * scale;
+    (x, y, scale)
 }
 
 /// A fish's silhouette under water: one colour, no detail.
@@ -907,6 +963,31 @@ pub fn spool(l: &LineSpec, x: f32, y: f32, k: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fish_fits_every_frame_it_is_drawn_in() {
+        // The book's card, the book page's illustration and the catch card, as app.rs lays them out.
+        let boxes =
+            [(0.0, 0.0, 56.0, 40.0, 2.0, 0.0), (0.0, 0.0, 176.0, 90.0, 6.0, 1.5), (0.0, 0.0, 216.0, 70.0, 6.0, 4.0)];
+        for s in crate::fish::SPECIES {
+            for &(x, y, w, h, margin, flex) in &boxes {
+                let (fx, fy, k) = fit_fish(s, (x, y, w, h), margin, flex, 4.0);
+                let (l, t, r, b) = fish_bounds(s, flex);
+                let (l, t, r, b) = (fx + l * k, fy + t * k, fx + r * k, fy + b * k);
+                assert!(
+                    l >= x + margin - 0.01 && r <= x + w - margin + 0.01,
+                    "{} spills sideways in {w}x{h}: {l}..{r}",
+                    s.id
+                );
+                assert!(
+                    t >= y + margin - 0.01 && b <= y + h - margin + 0.01,
+                    "{} spills up or down in {w}x{h}: {t}..{b}",
+                    s.id
+                );
+                assert!(k > 0.4, "{} is drawn tiny in {w}x{h}: {k}", s.id);
+            }
+        }
+    }
 
     #[test]
     fn transforms_flip_and_rotate() {

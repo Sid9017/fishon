@@ -227,6 +227,28 @@ pub fn unload() {
     });
 }
 
+/// Draws only inside the rectangle (canvas pixels) until `unclip`: for lists
+/// that scroll under bars, so nothing shows through the bars' translucency.
+pub fn clip(x: f32, y: f32, w: f32, h: f32) {
+    let f = FRAME.with(|f| f.get());
+    let ox = (f.cw as f32 - W) / 2.0;
+    let (x0, y0) = ((x + ox).round().max(0.0), y.round().max(0.0));
+    let (x1, y1) = ((x + ox + w).round().min(f.cw as f32), (y + h).round().min(H));
+    unsafe {
+        ffi::rlDrawRenderBatchActive();
+        ffi::rlEnableScissorTest();
+        // The canvas is drawn top-down into a framebuffer whose rows count up from the bottom.
+        ffi::rlScissor(x0 as i32, (H - y1) as i32, (x1 - x0).max(0.0) as i32, (y1 - y0).max(0.0) as i32);
+    }
+}
+
+pub fn unclip() {
+    unsafe {
+        ffi::rlDrawRenderBatchActive();
+        ffi::rlDisableScissorTest();
+    }
+}
+
 // ---- Shapes -------------------------------------------------------------
 
 unsafe fn solid(mode: i32, c: Color) {
