@@ -4,7 +4,7 @@
 //! by scanlines like the H106 renderer, so they keep hard pixel edges at any size.
 
 use crate::fish::{Mark, Shape, Species};
-use crate::gear::{Art, Bill, LineSpec, LureSpec, ReelKind, ReelSpec, RodSpec};
+use crate::gear::{Art, Bill, Brand, LineSpec, LureSpec, ReelKind, ReelSpec, RodSpec};
 use crate::gfx::{self, mix, rgb, shade};
 use crate::rod::Style;
 use raylib_sys::Color;
@@ -97,13 +97,51 @@ fn half_height(shape: Shape) -> f32 {
     }
 }
 
+/// Distance from a fish's centre to its mouth in art units.
+pub fn fish_nose(s: &Species) -> f32 {
+    if s.shape == Shape::Long {
+        29.0
+    } else {
+        23.0
+    }
+}
+
 /// Draws a fish facing left with its middle at (x, y). `phase` sways the tail;
 /// `tint` draws it as one colour (a silhouette under water).
 #[allow(clippy::too_many_arguments)]
 pub fn fish(s: &Species, x: f32, y: f32, scale: f32, angle: f32, phase: f32, flex: f32, tint: Option<Color>) {
-    use Shape::*;
     let mut t = Xf::new(x, y, scale, angle);
     t.flex = flex;
+    draw_fish(s, t, phase, tint);
+}
+
+/// Draws a fish pointing along `heading` (screen radians: 0 right, -π/2 up,
+/// +π/2 down, ±π left), flipping horizontally when facing right so its dorsal
+/// side stays upright instead of turning belly-up.
+#[allow(clippy::too_many_arguments)]
+pub fn fish_heading(s: &Species, x: f32, y: f32, scale: f32, heading: f32, phase: f32, flex: f32, tint: Option<Color>) {
+    let right = heading.cos() > 0.0;
+    let rot = if right {
+        heading
+    } else {
+        let mut a = heading - std::f32::consts::PI;
+        while a > std::f32::consts::PI {
+            a -= std::f32::consts::TAU;
+        }
+        while a < -std::f32::consts::PI {
+            a += std::f32::consts::TAU;
+        }
+        a
+    };
+    let mut t = Xf::new(x, y, scale, rot);
+    t.flip = right;
+    t.flex = flex;
+    draw_fish(s, t, phase, tint);
+}
+
+fn draw_fish(s: &Species, t: Xf, phase: f32, tint: Option<Color>) {
+    use Shape::*;
+    let scale = t.scale;
     let (body, back, belly, fin) = (rgb(s.body), rgb(s.back), rgb(s.belly), rgb(s.fin));
     let dark = mix(back, INK, 0.45);
     let shape = s.shape;
@@ -958,6 +996,508 @@ pub fn spool(l: &LineSpec, x: f32, y: f32, k: f32) {
     gfx::rect(x - 5.0 * k, y - 2.0 * k, 10.0 * k, 4.0 * k, shade(c, 0.7));
     // A loose end of line.
     gfx::line(x + 9.0 * k, y + 6.0 * k, x + 16.0 * k, y + 11.0 * k, c);
+}
+
+/// Hand-crafted pixel-art title logo "Fishon" for the title screen, drawn at
+/// 2×2 canvas pixels per art pixel with stepped sunlit-gold bands, hard pixel
+/// dithering, a crisp 2 px ink outline and a deep drop shadow.
+pub fn title_logo(cx: f32, y: f32, time: f32) {
+    const F: [&str; 24] = [
+        "                         ",
+        "     ####################",
+        "   ######################",
+        "  #######################",
+        " #####    ###############",
+        " ####     ######         ",
+        "         ######          ",
+        "         ######          ",
+        "        ######           ",
+        "        ##############   ",
+        "        ###############  ",
+        "       ###############   ",
+        "       ######            ",
+        "       ######            ",
+        "      ######             ",
+        "      ######             ",
+        "     ######              ",
+        "     ######              ",
+        "    ######               ",
+        "   #######               ",
+        "  ########               ",
+        "  #######                ",
+        "   #####                 ",
+        "                         ",
+    ];
+    const I: [&str; 24] = [
+        "           ",
+        "           ",
+        "      @@@  ",
+        "     @@@@@ ",
+        "     @@@@@ ",
+        "      @@@  ",
+        "           ",
+        "     ##### ",
+        "    ###### ",
+        "    ###### ",
+        "    #####  ",
+        "   ######  ",
+        "   ######  ",
+        "   #####   ",
+        "  ######   ",
+        "  ######   ",
+        "  #####    ",
+        " ######    ",
+        " ######  # ",
+        " ######### ",
+        " ######### ",
+        "  #######  ",
+        "   #####   ",
+        "           ",
+    ];
+    const S: [&str; 24] = [
+        "                 ",
+        "                 ",
+        "                 ",
+        "                 ",
+        "                 ",
+        "                 ",
+        "                 ",
+        "      ########## ",
+        "    #############",
+        "   ##############",
+        "  #######  ######",
+        "  ######    #####",
+        "  #######        ",
+        "   ###########   ",
+        "    ############ ",
+        "       ##########",
+        "           ######",
+        "  ###      ######",
+        " #####    #######",
+        " ################",
+        " ############### ",
+        "  #############  ",
+        "    #########    ",
+        "                 ",
+    ];
+    const H: [&str; 24] = [
+        "                   ",
+        "       ######      ",
+        "      #######      ",
+        "     ########      ",
+        "     #######       ",
+        "     ######        ",
+        "    ######         ",
+        "    ######  ###### ",
+        "    ##### #########",
+        "   ################",
+        "   #######  #######",
+        "   ######    ######",
+        "  ######     ######",
+        "  ######     ##### ",
+        "  #####     ###### ",
+        " ######     ###### ",
+        " ######     #####  ",
+        " #####     ######  ",
+        " #####     ###### #",
+        " #####     ########",
+        "######     ########",
+        "#####       ###### ",
+        "             ####  ",
+        "                   ",
+    ];
+    const O: [&str; 24] = [
+        "                  ",
+        "                  ",
+        "                  ",
+        "                  ",
+        "                  ",
+        "                  ",
+        "                  ",
+        "       #########  ",
+        "     ############ ",
+        "    ##############",
+        "   #######  ######",
+        "  #######    #####",
+        "  ######    ######",
+        " ######     ######",
+        " ######     ######",
+        " ######     ##### ",
+        " ######    ###### ",
+        " ######   ####### ",
+        "  ############### ",
+        "  ##############  ",
+        "   ############   ",
+        "    ##########    ",
+        "      ######      ",
+        "                  ",
+    ];
+    const N: [&str; 24] = [
+        "                   ",
+        "                   ",
+        "                   ",
+        "                   ",
+        "                   ",
+        "                   ",
+        "                   ",
+        "    ######  ###### ",
+        "   ############### ",
+        "   ################",
+        "   #######  #######",
+        "   ######    ######",
+        "  ######     ######",
+        "  ######     ##### ",
+        "  #####     ###### ",
+        " ######     ###### ",
+        " ######     #####  ",
+        " #####     ######  ",
+        " #####     ###### #",
+        " #####     ########",
+        "######     ########",
+        "#####       ###### ",
+        "             ####  ",
+        "                   ",
+    ];
+
+    const GLYPHS: [(&[&str; 24], f32); 6] = [(&F, 0.0), (&I, 22.0), (&S, 34.0), (&H, 52.0), (&O, 71.0), (&N, 90.0)];
+    const TOTAL_COLS: f32 = 109.0;
+    const PX: f32 = 2.0;
+
+    let origin_x = (cx - TOTAL_COLS * PX / 2.0).round();
+    let origin_y = y.round();
+    let deep = rgb(0x091620);
+    let cream = rgb(0xfff6d8);
+    let gold = rgb(0xfcd55c);
+    let amber = rgb(0xf59f24);
+    let burnt = rgb(0xd1611a);
+    let rim_dark = rgb(0x8a3810);
+    let drop_hi = rgb(0xa6f2ff);
+    let drop_lo = rgb(0x36b5e0);
+
+    // Collect horizontal filled spans of a glyph row to keep vertex counts low.
+    let spans = |row: &[u8]| -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut x = 0;
+        while x < row.len() {
+            if row[x] != b' ' {
+                let start = x;
+                while x < row.len() && row[x] != b' ' {
+                    x += 1;
+                }
+                out.push((start, x));
+            } else {
+                x += 1;
+            }
+        }
+        out
+    };
+
+    let letter_y = |idx: usize| -> f32 { origin_y + ((time * 2.2 - idx as f32 * 0.55).sin() * 1.5).round() };
+
+    // Pass 1: 3D drop shadow and crisp 2 px ink outline.
+    for (idx, &(glyph, col_off)) in GLYPHS.iter().enumerate() {
+        let gx = origin_x + col_off * PX;
+        let gy = letter_y(idx);
+        for (r, line) in glyph.iter().enumerate() {
+            let py = gy + r as f32 * PX;
+            for (a, b) in spans(line.as_bytes()) {
+                let px = gx + a as f32 * PX;
+                let pw = (b - a) as f32 * PX;
+                gfx::rect(px + 3.0, py + 5.0, pw + 1.0, PX + 1.0, deep);
+                gfx::rect(px + 2.0, py + 3.0, pw + 1.0, PX + 1.0, INK);
+                gfx::rect(px - 2.0, py, pw + 4.0, PX, INK);
+                gfx::rect(px, py - 2.0, pw, PX + 4.0, INK);
+                gfx::rect(px - 1.0, py - 1.0, pw + 2.0, PX + 2.0, INK);
+            }
+        }
+    }
+
+    // Pass 2: stepped sunlit-gold fill with hard ordered dithering + bevel edges.
+    for (idx, &(glyph, col_off)) in GLYPHS.iter().enumerate() {
+        let gx = origin_x + col_off * PX;
+        let gy = letter_y(idx);
+        for (r, line) in glyph.iter().enumerate() {
+            let bytes = line.as_bytes();
+            let py = gy + r as f32 * PX;
+            let above = if r > 0 { Some(glyph[r - 1].as_bytes()) } else { None };
+            let below = if r + 1 < glyph.len() { Some(glyph[r + 1].as_bytes()) } else { None };
+            for (a, b) in spans(bytes) {
+                let px = gx + a as f32 * PX;
+                let pw = (b - a) as f32 * PX;
+                if bytes[a] == b'@' {
+                    let c = if r <= 3 { drop_hi } else { drop_lo };
+                    gfx::rect(px, py, pw, PX, c);
+                    if r == 3 && a + 1 < b {
+                        gfx::rect(px + PX, py, PX, PX, WHITE);
+                    }
+                    continue;
+                }
+                let band = match r {
+                    0..=6 => cream,
+                    7..=13 => gold,
+                    14..=18 => amber,
+                    _ => burnt,
+                };
+                gfx::rect(px, py, pw, PX, band);
+                // Hard pixel dithering on band transitions.
+                let dither = match r {
+                    7 => Some(cream),
+                    14 => Some(gold),
+                    19 => Some(amber),
+                    _ => None,
+                };
+                if let Some(dc) = dither {
+                    for x in a..b {
+                        if (x + r) % 2 == 0 {
+                            gfx::rect(gx + x as f32 * PX, py, PX, PX, dc);
+                        }
+                    }
+                }
+                // 1 px bright top rim and dark bottom rim along exposed horizontal edges.
+                for x in a..b {
+                    let cx_px = gx + x as f32 * PX;
+                    if above.is_none_or(|row| row[x] == b' ') {
+                        gfx::rect(cx_px, py, PX, 1.0, WHITE);
+                    }
+                    if below.is_none_or(|row| row[x] == b' ') {
+                        gfx::rect(cx_px, py + PX - 1.0, PX, 1.0, rim_dark);
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 3: subtle pixel sparkles on the corners of the sign.
+    let sparkles = [(origin_x + 12.0, origin_y + 2.0, 0.0f32), (origin_x + 214.0, origin_y + 18.0, 1.9)];
+    for (sx, sy, phase) in sparkles {
+        let pulse = ((time * 2.4 + phase).sin()).max(0.0);
+        if pulse > 0.7 {
+            let arm = if pulse > 0.9 { 3.0 } else { 2.0 };
+            gfx::rect(sx - arm, sy, arm * 2.0 + 1.0, 1.0, WHITE);
+            gfx::rect(sx, sy - arm, 1.0, arm * 2.0 + 1.0, WHITE);
+        }
+    }
+}
+
+/// Draws a compact 28×12 pixel-art brand emblem (pure graphics, no text) at `(x, y)`.
+pub fn brand_logo(brand: Brand, x: f32, y: f32) {
+    let (x, y) = (x.round(), y.round());
+    let (w, h) = (28.0, 12.0);
+    // Crisp 1 px ink frame around every emblem so it reads cleanly on parchment.
+    let badge = |bg: Color, trim: Color| {
+        gfx::rect(x, y, w, h, INK);
+        gfx::rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, trim);
+        gfx::rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0, bg);
+    };
+    match brand {
+        Brand::Shimano => {
+            // Signature Shimano deep ocean blue badge with swept silver speed-wings.
+            badge(rgb(0x005bac), rgb(0x7cc4f8));
+            gfx::quad([(x + 5.0, y + 7.0), (x + 17.0, y + 3.0), (x + 23.0, y + 3.0), (x + 11.0, y + 7.0)], WHITE);
+            gfx::quad(
+                [(x + 9.0, y + 9.0), (x + 18.0, y + 6.0), (x + 23.0, y + 6.0), (x + 14.0, y + 9.0)],
+                rgb(0xa8e0ff),
+            );
+        }
+        Brand::Daiwa => {
+            // Signature Daiwa carbon-black badge with bold crimson D-Vec vector chevron.
+            badge(rgb(0x161a20), rgb(0xd8242c));
+            let red = rgb(0xe4242c);
+            gfx::quad([(x + 5.0, y + 3.0), (x + 17.0, y + 3.0), (x + 23.0, y + 6.0), (x + 16.0, y + 6.0)], red);
+            gfx::quad([(x + 16.0, y + 6.0), (x + 23.0, y + 6.0), (x + 15.0, y + 9.0), (x + 5.0, y + 9.0)], red);
+            gfx::rect(x + 6.0, y + 5.0, 9.0, 2.0, rgb(0x161a20));
+            gfx::rect(x + 5.0, y + 3.0, 3.0, 6.0, WHITE);
+        }
+        Brand::AbuGarcia => {
+            // Swedish royal gold crown on deep crimson shield.
+            badge(rgb(0xa81822), rgb(0xf5c842));
+            let gold = rgb(0xf8cc40);
+            gfx::rect(x + 7.0, y + 7.0, 14.0, 2.0, gold);
+            gfx::tri((x + 7.0, y + 7.0), (x + 9.0, y + 3.0), (x + 11.0, y + 7.0), gold);
+            gfx::tri((x + 11.0, y + 7.0), (x + 14.0, y + 2.0), (x + 17.0, y + 7.0), gold);
+            gfx::tri((x + 17.0, y + 7.0), (x + 19.0, y + 3.0), (x + 21.0, y + 7.0), gold);
+            gfx::px(x + 14.0, y + 8.0, rgb(0xe83030));
+        }
+        Brand::Megabass => {
+            // Sharp dark-stealth twin silver blades with crimson core diamond.
+            badge(rgb(0x14161a), rgb(0xc82028));
+            gfx::tri((x + 4.0, y + 3.0), (x + 13.0, y + 6.0), (x + 7.0, y + 9.0), WHITE);
+            gfx::tri((x + 24.0, y + 3.0), (x + 15.0, y + 6.0), (x + 21.0, y + 9.0), WHITE);
+            gfx::quad(
+                [(x + 14.0, y + 3.0), (x + 17.0, y + 6.0), (x + 14.0, y + 9.0), (x + 11.0, y + 6.0)],
+                rgb(0xe82830),
+            );
+        }
+        Brand::Rapala => {
+            // Classic Finnish white-and-red emblem with leaping cobalt water wave.
+            badge(WHITE, rgb(0xd42228));
+            let blue = rgb(0x1a4c94);
+            gfx::quad([(x + 4.0, y + 8.0), (x + 11.0, y + 3.0), (x + 16.0, y + 6.0), (x + 11.0, y + 9.0)], blue);
+            gfx::quad([(x + 13.0, y + 8.0), (x + 19.0, y + 3.0), (x + 24.0, y + 6.0), (x + 19.0, y + 9.0)], blue);
+        }
+        Brand::Jackall => {
+            // High-contrast carbon-black and vivid yellow leaping silhouette.
+            badge(rgb(0x181818), rgb(0xf8cf20));
+            let yel = rgb(0xf8d024);
+            gfx::tri((x + 5.0, y + 8.0), (x + 10.0, y + 3.0), (x + 13.0, y + 8.0), yel);
+            gfx::tri((x + 12.0, y + 4.0), (x + 23.0, y + 6.0), (x + 12.0, y + 9.0), yel);
+            gfx::px(x + 19.0, y + 6.0, rgb(0x181818));
+        }
+        Brand::Gamakatsu => {
+            // Japanese vermilion ring with a gleaming barbed hook inside.
+            badge(rgb(0xf8f4ec), rgb(0xd42222));
+            gfx::circle(x + 14.0, y + 6.0, 4.0, rgb(0xd42222));
+            gfx::circle(x + 14.0, y + 6.0, 2.5, rgb(0xf8f4ec));
+            gfx::line(x + 15.0, y + 3.0, x + 15.0, y + 8.0, INK);
+            gfx::line(x + 15.0, y + 8.0, x + 12.0, y + 8.0, INK);
+            gfx::px(x + 12.0, y + 6.0, INK);
+        }
+        Brand::Sage => {
+            // Forest green & gold fly-feather emblem.
+            badge(rgb(0x1e4e34), rgb(0xd8b254));
+            let gold = rgb(0xf0cc6c);
+            gfx::quad([(x + 5.0, y + 8.0), (x + 14.0, y + 3.0), (x + 23.0, y + 5.0), (x + 14.0, y + 9.0)], gold);
+            gfx::line(x + 6.0, y + 8.0, x + 21.0, y + 5.0, rgb(0x1e4e34));
+        }
+        Brand::Orvis => {
+            // Heritage olive-green crest with golden leaping trout silhouette.
+            badge(rgb(0x2d4a28), rgb(0xe6c878));
+            let gold = rgb(0xf2d478);
+            gfx::ellipse(x + 14.0, y + 6.0, 6.0, 2.5, gold);
+            gfx::tri((x + 19.0, y + 6.0), (x + 23.0, y + 3.0), (x + 23.0, y + 9.0), gold);
+            gfx::px(x + 10.0, y + 5.0, rgb(0x2d4a28));
+        }
+        Brand::Abel => {
+            // Anodised black & gold ported fly-reel spool emblem.
+            badge(rgb(0x18181c), rgb(0xd8a83c));
+            gfx::circle(x + 14.0, y + 6.0, 4.0, rgb(0xf0c450));
+            gfx::circle(x + 14.0, y + 6.0, 1.5, rgb(0x18181c));
+            for (dx, dy) in [(-2.0, -1.0), (2.0, -1.0), (0.0, 2.0)] {
+                gfx::px(x + 14.0 + dx, y + 6.0 + dy, rgb(0x18181c));
+            }
+        }
+        Brand::Yamaga => {
+            // Deep indigo sea-and-peak twin chevron.
+            badge(rgb(0x16365c), rgb(0x9ac4e8));
+            gfx::tri((x + 4.0, y + 9.0), (x + 11.0, y + 3.0), (x + 18.0, y + 9.0), WHITE);
+            gfx::tri((x + 12.0, y + 9.0), (x + 19.0, y + 4.0), (x + 24.0, y + 9.0), rgb(0x7ac4f0));
+            gfx::rect(x + 4.0, y + 8.0, 20.0, 1.0, rgb(0x16365c));
+        }
+        Brand::Varivas => {
+            // Electric blue badge with sharp white sweeping V-wing.
+            badge(rgb(0x0c62bc), rgb(0x88d0ff));
+            gfx::quad([(x + 5.0, y + 3.0), (x + 9.0, y + 3.0), (x + 14.0, y + 9.0), (x + 11.0, y + 9.0)], WHITE);
+            gfx::quad([(x + 19.0, y + 3.0), (x + 23.0, y + 3.0), (x + 16.0, y + 9.0), (x + 13.0, y + 9.0)], WHITE);
+        }
+        Brand::Seaguar => {
+            // Pearl-white & navy badge with twin crimson fluorocarbon prisms.
+            badge(rgb(0xf2f6fa), rgb(0x1e4484));
+            let red = rgb(0xdc222e);
+            gfx::quad([(x + 6.0, y + 6.0), (x + 11.0, y + 3.0), (x + 15.0, y + 6.0), (x + 11.0, y + 9.0)], red);
+            gfx::quad([(x + 14.0, y + 6.0), (x + 19.0, y + 3.0), (x + 23.0, y + 6.0), (x + 19.0, y + 9.0)], red);
+        }
+        Brand::Ygk => {
+            // Braided crimson-and-silver diagonal weave on black.
+            badge(rgb(0x1a1a1e), rgb(0xe02828));
+            for i in 0..3 {
+                let bx = x + 5.0 + i as f32 * 6.0;
+                gfx::quad(
+                    [(bx, y + 9.0), (bx + 3.0, y + 3.0), (bx + 5.0, y + 3.0), (bx + 2.0, y + 9.0)],
+                    rgb(0xe82c2c),
+                );
+                gfx::quad([(bx + 2.0, y + 3.0), (bx + 4.0, y + 3.0), (bx + 7.0, y + 9.0), (bx + 5.0, y + 9.0)], WHITE);
+            }
+        }
+        Brand::Sunline => {
+            // Rising vermilion sun with radiating beams on warm white.
+            badge(rgb(0xfff6ea), rgb(0xe8541e));
+            let sun = rgb(0xf05820);
+            gfx::circle(x + 14.0, y + 8.0, 3.5, sun);
+            gfx::rect(x + 4.0, y + 8.0, 20.0, 1.0, rgb(0x1c4a8a));
+            for (dx, dy) in [(-6.0, -2.0), (-4.0, -4.0), (0.0, -5.0), (4.0, -4.0), (6.0, -2.0)] {
+                gfx::px(x + 14.0 + dx, y + 8.0 + dy, sun);
+            }
+        }
+        Brand::Keitech => {
+            // Vivid green swimbait silhouette on deep charcoal.
+            badge(rgb(0x182018), rgb(0x46b848));
+            let grn = rgb(0x58d850);
+            gfx::ellipse(x + 12.0, y + 6.0, 6.0, 2.0, grn);
+            gfx::rect(x + 18.0, y + 5.0, 3.0, 2.0, grn);
+            gfx::rect(x + 21.0, y + 4.0, 2.0, 4.0, rgb(0xb8f890));
+        }
+        Brand::Heddon => {
+            // Vintage cream & crimson topwater torpedo with ripples.
+            badge(rgb(0xf6ecd2), rgb(0xb82424));
+            gfx::ellipse(x + 14.0, y + 5.0, 7.0, 2.0, rgb(0xd02828));
+            gfx::rect(x + 8.0, y + 4.0, 4.0, 2.0, WHITE);
+            gfx::rect(x + 6.0, y + 8.0, 16.0, 1.0, rgb(0x3a6aa0));
+        }
+        Brand::Umpqua => {
+            // Warm amber & deep teal fly-wing chevron.
+            badge(rgb(0xd46822), rgb(0x1e4c58));
+            gfx::tri((x + 5.0, y + 8.0), (x + 13.0, y + 3.0), (x + 15.0, y + 8.0), rgb(0x183c48));
+            gfx::tri((x + 13.0, y + 8.0), (x + 20.0, y + 3.0), (x + 23.0, y + 8.0), rgb(0xf8e8c8));
+        }
+        Brand::Osp => {
+            // Stealth black with three forward-leaning vivid orange wedges.
+            badge(rgb(0x18181c), rgb(0xf57c1c));
+            let org = rgb(0xf88020);
+            for i in 0..3 {
+                let bx = x + 5.0 + i as f32 * 6.0;
+                gfx::tri((bx, y + 9.0), (bx + 4.0, y + 3.0), (bx + 5.0, y + 9.0), org);
+            }
+        }
+        Brand::Berkley => {
+            // Deep crimson badge with golden twin flame arcs.
+            badge(rgb(0xb41a22), rgb(0xf6c838));
+            let gold = rgb(0xf8cc38);
+            gfx::quad([(x + 6.0, y + 8.0), (x + 12.0, y + 3.0), (x + 16.0, y + 3.0), (x + 10.0, y + 8.0)], gold);
+            gfx::quad([(x + 13.0, y + 8.0), (x + 19.0, y + 3.0), (x + 22.0, y + 4.0), (x + 17.0, y + 8.0)], WHITE);
+        }
+        Brand::Smith => {
+            // Royal blue Japanese crest with silver diamond & ruby core.
+            badge(rgb(0x1c4a9c), rgb(0xd8e4f4));
+            gfx::quad([(x + 14.0, y + 2.0), (x + 22.0, y + 6.0), (x + 14.0, y + 10.0), (x + 6.0, y + 6.0)], WHITE);
+            gfx::quad(
+                [(x + 14.0, y + 4.0), (x + 18.0, y + 6.0), (x + 14.0, y + 8.0), (x + 10.0, y + 6.0)],
+                rgb(0xdc2828),
+            );
+        }
+        Brand::Marukyu => {
+            // Iconic red circle with crisp white inner ring.
+            badge(WHITE, rgb(0xd82020));
+            gfx::circle(x + 14.0, y + 6.0, 4.0, rgb(0xd82020));
+            gfx::circle(x + 14.0, y + 6.0, 2.5, WHITE);
+            gfx::circle(x + 14.0, y + 6.0, 1.3, rgb(0xd82020));
+        }
+        Brand::Duo => {
+            // Deep marine blue badge with interlocking silver and cyan rings.
+            badge(rgb(0x143458), rgb(0x7ac0e8));
+            gfx::ring(x + 11.0, y + 6.0, 3.0, 3.0, WHITE);
+            gfx::ring(x + 17.0, y + 6.0, 3.0, 3.0, rgb(0x62d0f8));
+        }
+        Brand::Yamamoto => {
+            // Black & gold badge with a waving stick-bait silhouette.
+            badge(rgb(0x181612), rgb(0xe8b824));
+            let gold = rgb(0xf0c430);
+            gfx::line(x + 5.0, y + 7.0, x + 10.0, y + 4.0, gold);
+            gfx::line(x + 10.0, y + 4.0, x + 16.0, y + 8.0, gold);
+            gfx::line(x + 16.0, y + 8.0, x + 22.0, y + 4.0, gold);
+            gfx::line(x + 5.0, y + 8.0, x + 10.0, y + 5.0, gold);
+            gfx::line(x + 10.0, y + 5.0, x + 16.0, y + 9.0, gold);
+            gfx::line(x + 16.0, y + 9.0, x + 22.0, y + 5.0, gold);
+        }
+        Brand::Mepps => {
+            // French tricolour vertical stripes with a gleaming gold spinner blade.
+            gfx::rect(x, y, w, h, INK);
+            gfx::rect(x + 1.0, y + 1.0, 8.0, h - 2.0, rgb(0x1a4898));
+            gfx::rect(x + 9.0, y + 1.0, 10.0, h - 2.0, WHITE);
+            gfx::rect(x + 19.0, y + 1.0, 8.0, h - 2.0, rgb(0xd8242c));
+            gfx::ellipse(x + 14.0, y + 6.0, 5.0, 2.5, rgb(0xf8c830));
+            gfx::px(x + 13.0, y + 5.0, WHITE);
+        }
+    }
 }
 
 #[cfg(test)]

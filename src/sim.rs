@@ -2,7 +2,8 @@
 //! stepped at a fixed 120 Hz. The states, the encounter schedule, the bite,
 //! the auto hook-set, the fight's actions and losses and the balance needle
 //! are the H106 game's (`tick_sim` and friends); the cast now comes from the
-//! stick or the gauge (`cast`), and the reel can be held or driven by R2.
+//! stick or the gauge (`cast`), and the reel is cranked with the right stick
+//! (clockwise to wind in, counter-clockwise to pay out).
 
 use crate::cast::Throw;
 use crate::fish::{self, Diet, Species};
@@ -64,6 +65,8 @@ pub struct Encounter {
     pub clock: f32,
     pub pos: V3,
     pub prev: V3,
+    /// Smoothed 3D swimming direction for realistic angled presentation.
+    pub swim: V3,
     pub bite_side: f32,
     pub surface_attack: bool,
 }
@@ -138,12 +141,18 @@ pub struct Hooked {
     side: f32,
     wind_clock: f32,
     wind_active: bool,
+    reel_acc: f32,
+    payout_acc: f32,
     start_angle: f32,
     pub break_stress: f32,
     quality: f32,
     hook_limit: f32,
     pub balance: Balance,
     pub near: bool,
+    /// Smoothed 3D swimming velocity for angled struggle visuals.
+    pub swim: V3,
+    /// Accumulated tail/body struggle phase (radians), faster during bursts & shakes.
+    pub struggle: f32,
     cover: Option<(f32, f32, f32)>,
     cover_clock: f32,
     loss: Option<Loss>,
@@ -245,14 +254,11 @@ impl Rig {
 
 #[derive(Clone, Debug, Default)]
 struct Retrieve {
-    queue: u32,
-    active: bool,
-    clock: f32,
-    duration: f32,
-    amount: f32,
-    amplitude: f32,
-    walk_side: f32,
-    popped: bool,
+    reel_acc: f32,
+    payout_acc: f32,
+    pop_acc: f32,
+    phase: f32,
+    jerk: f32,
 }
 
 /// A splash or pop on the water, aged in seconds.
@@ -283,8 +289,9 @@ pub struct Sim {
     splash_angle: f32,
     retrieve_end: (f32, f32),
     retrieve: Retrieve,
-    /// Wind continuously: A held, or R2's pull (0..1).
-    pub reel_hold: f32,
+    /// Signed right-stick revolutions queued for the next 120 Hz step(s):
+    /// positive = clockwise (reel in), negative = counter-clockwise (pay out).
+    crank_pending: f32,
     pub encounter: Option<Encounter>,
     encounter_clock: f32,
     next_encounter: Option<f32>,
@@ -330,7 +337,7 @@ impl Sim {
             splash_angle: rod::FORWARD,
             retrieve_end: (rod::FORWARD, 0.0),
             retrieve: Retrieve::default(),
-            reel_hold: 0.0,
+            crank_pending: 0.0,
             encounter: None,
             encounter_clock: 0.0,
             next_encounter: None,
@@ -368,6 +375,7 @@ impl Sim {
         self.fish = None;
         self.junk = None;
         self.retrieve = Retrieve::default();
+        self.crank_pending = 0.0;
         self.next_encounter = None;
         self.encounter_clock = 0.0;
         self.setup = self.rig.setup();
@@ -454,15 +462,12 @@ impl Sim {
         self.events.push(Event::Cast);
     }
 
-    /// One turn of the reel handle (A while the lure is out).
-    pub fn reel_click(&mut self) {
-        if self.state != State::Waiting {
-            return;
+    /// Turns of the reel handle from the right stick: positive = clockwise
+    /// (reel in), negative = counter-clockwise (pay out).
+    pub fn crank(&mut self, turns: f32) {
+        if matches!(self.state, State::Waiting | State::Fight) && turns.is_finite() {
+            self.crank_pending += turns;
         }
-        let Some(line) = &mut self.line else { return };
-        line.minimum = if self.rig.float() { 0.85 } else { 0.65 };
-        line.retrieving_started = true;
-        self.retrieve.queue = (self.retrieve.queue + 1).min(3);
     }
 
     /// Left or right during a fight.
@@ -510,20 +515,31 @@ impl Sim {
         match self.state {
             State::Landed => {
                 self.landing_clock += dt;
+                self.crank_pending = 0.0;
                 return;
             }
             State::Lifting => {
+                self.crank_pending = 0.0;
                 self.lift(dt);
                 return;
             }
             _ => {}
         }
         self.accumulator += dt;
-        while self.accumulator + 1e-9 >= H {
+        let steps = ((self.accumulator + 1e-9) / H).floor() as usize;
+        let crank_per_step = if steps > 0 {
+            let c = self.crank_pending / steps as f32;
+            self.crank_pending = 0.0;
+            c
+        } else {
+            0.0
+        };
+        for _ in 0..steps {
             self.accumulator -= H;
-            self.step();
+            self.step(crank_per_step);
             if matches!(self.state, State::Landed | State::Lifting) {
                 self.accumulator = 0.0;
+                self.crank_pending = 0.0;
                 return;
             }
         }
@@ -552,7 +568,7 @@ impl Sim {
         }
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, crank: f32) {
         self.elapsed += H;
         if self.state == State::Lost {
             self.loss_clock += H;
@@ -576,11 +592,11 @@ impl Sim {
         };
         let bite_load = self.step_encounter();
         if self.fish.is_some() {
-            let motion = self.step_fish_before();
+            let motion = self.step_fish_before(crank);
             let f = self.fish.as_ref().unwrap();
             target = smooth(f.start_angle, if f.near { -2.40 } else { -2.08 }, self.hook_clock / 0.7) + motion;
         }
-        target += self.step_retrieve();
+        target += self.step_retrieve(crank);
         if self.state == State::Landed {
             return;
         }
@@ -661,21 +677,95 @@ impl Sim {
         }
     }
 
-    // ---- Reeling in ----------------------------------------------------------------
+    // ---- Reeling in & paying out ----------------------------------------------------
 
-    fn step_retrieve(&mut self) -> f32 {
+    fn step_retrieve(&mut self, turns: f32) -> f32 {
         if self.state != State::Waiting {
             return 0.0;
         }
         let Some(line) = &mut self.line else { return 0.0 };
         let r = &mut self.retrieve;
-        if self.reel_hold > 0.05 {
-            line.minimum = if self.rig.float() { 0.85 } else { 0.65 };
+        let float = self.rig.float();
+        let fly = self.rig.fly();
+        let lure = self.rig.lure;
+        let has_fish = self.fish.is_some();
+        let meters_per_turn = if float {
+            0.55
+        } else if fly {
+            0.60
+        } else {
+            0.85
+        };
+        let amp = if float { 0.025 } else { 0.095 };
+        let mut pop_at = None;
+        let mut reel_clicks = 0u32;
+        let mut payout_clicks = 0u32;
+
+        if turns > 1e-6 {
+            line.minimum = if float { 0.85 } else { 0.65 };
             line.retrieving_started = true;
+            line.wind(turns * meters_per_turn);
+            r.payout_acc = 0.0;
+            r.reel_acc += turns;
+            r.pop_acc += turns;
+            r.phase += turns * std::f32::consts::TAU;
+            // Topwater actions: the pencil walks from side to side, the popper spits.
+            if lure.surface() && lure.kind == LureKind::Lure && !has_fish {
+                match lure.art {
+                    gear::Art::Pencil | gear::Art::Frog => {
+                        let (e, tip) = (line.end(), line.p[0]);
+                        let (dx, dz) = (tip.x - e.x, tip.z - e.z);
+                        let n = dx.hypot(dz).max(0.01);
+                        let a = 7.0 * r.phase.sin();
+                        line.push_end(V3::new(-dz / n * a, 0.0, dx / n * a));
+                    }
+                    gear::Art::Popper if r.pop_acc >= 0.5 => {
+                        r.pop_acc -= 0.5;
+                        pop_at = Some(line.end());
+                    }
+                    _ => {}
+                }
+            }
+            while r.reel_acc >= 0.5 {
+                r.reel_acc -= 0.5;
+                reel_clicks += 1;
+            }
+            let target_jerk = amp * (0.35 + 0.65 * r.phase.sin().abs());
+            r.jerk += (target_jerk - r.jerk) * (1.0 - (-H / 0.06).exp());
+        } else if turns < -1e-6 {
+            let paid_out = line.pay_out((-turns) * 0.80, crate::rope::MAX_CAST);
+            r.reel_acc = 0.0;
+            r.pop_acc = 0.0;
+            r.jerk *= (-H / 0.12).exp();
+            if paid_out > 1e-6 {
+                r.payout_acc += -turns;
+                while r.payout_acc >= 0.5 {
+                    r.payout_acc -= 0.5;
+                    payout_clicks += 1;
+                }
+            }
+        } else {
+            r.jerk *= (-H / 0.12).exp();
         }
-        if line.paid <= line.minimum + 1e-7 {
-            *r = Retrieve::default();
-            if line.retrieving_started {
+
+        let finished = line.paid <= line.minimum + 1e-7;
+        let retrieving_started = line.retrieving_started;
+        let jerk = r.jerk;
+
+        if let Some(p) = pop_at {
+            self.ripples.push(Ripple { at: p, age: 0.0, strength: 0.7 });
+            self.events.push(Event::Pop(p));
+        }
+        for _ in 0..reel_clicks {
+            self.events.push(Event::Reel);
+        }
+        for _ in 0..payout_clicks {
+            self.events.push(Event::Drag);
+        }
+
+        if finished {
+            self.retrieve = Retrieve::default();
+            if retrieving_started {
                 self.state = State::Retrieved;
                 self.retrieve_end = (self.rod.angle, self.elapsed);
                 if let Some(j) = self.junk.take() {
@@ -687,61 +777,6 @@ impl Sim {
                 }
             }
             return 0.0;
-        }
-        let hold = self.reel_hold;
-        if !r.active && (r.queue > 0 || hold > 0.05) {
-            r.queue = r.queue.saturating_sub(1);
-            r.active = true;
-            r.clock = 0.0;
-            r.walk_side = if r.walk_side > 0.0 { -1.0 } else { 1.0 };
-            r.popped = false;
-            let float = self.rig.float();
-            r.duration =
-                if float { 0.48 } else { 0.58 } / (0.6 + 0.4 * hold.max(if r.queue > 0 { 1.0 } else { 0.0 })).max(0.6);
-            r.amount = if float {
-                if hold > 0.05 {
-                    0.55
-                } else {
-                    0.12
-                }
-            } else if self.rig.fly() {
-                0.5
-            } else {
-                0.75
-            };
-            r.amplitude = if float { 0.025 } else { 0.095 };
-            self.events.push(Event::Reel);
-        }
-        if !r.active {
-            return 0.0;
-        }
-        let before = r.clock / r.duration;
-        r.clock = (r.clock + H).min(r.duration);
-        let u = r.clock / r.duration;
-        // Topwater actions: the pencil walks from side to side, the popper spits.
-        let lure = self.rig.lure;
-        if lure.surface() && lure.kind == LureKind::Lure && self.fish.is_none() {
-            match lure.art {
-                gear::Art::Pencil | gear::Art::Frog => {
-                    let (e, tip) = (line.end(), line.p[0]);
-                    let (dx, dz) = (tip.x - e.x, tip.z - e.z);
-                    let n = dx.hypot(dz).max(0.01);
-                    let a = 7.0 * (std::f32::consts::PI * u).sin() * r.walk_side;
-                    line.push_end(V3::new(-dz / n * a, 0.0, dx / n * a));
-                }
-                gear::Art::Popper if !r.popped && u >= 0.1 => {
-                    r.popped = true;
-                    let p = line.end();
-                    self.ripples.push(Ripple { at: p, age: 0.0, strength: 0.7 });
-                    self.events.push(Event::Pop(p));
-                }
-                _ => {}
-            }
-        }
-        line.wind(r.amount * (smooth(0.0, 1.0, u) - smooth(0.0, 1.0, before)));
-        let jerk = r.amplitude * (std::f32::consts::PI * u).sin().powi(2);
-        if r.clock >= r.duration {
-            r.active = false;
         }
         jerk
     }
@@ -811,6 +846,7 @@ impl Sim {
                 let bed = -self.spot.depth(x, z) + 0.15;
                 let y = (p.y - 0.2 - self.rng.next() * 1.8).clamp(bed.min(-0.12), -0.12);
                 let pos = V3::new(x, y, z);
+                let swim = p.sub(pos);
                 return Some(Encounter {
                     species: s,
                     kg,
@@ -819,6 +855,7 @@ impl Sim {
                     clock: 0.0,
                     pos,
                     prev: pos,
+                    swim,
                     bite_side: if self.rng.next() < 0.5 { -1.0 } else { 1.0 },
                     surface_attack: self.rig.lure.kind == LureKind::Lure && self.rig.lure.surface(),
                 });
@@ -859,6 +896,11 @@ impl Sim {
         );
         e.pos = e.pos.add(target.sub(e.pos).scale((H * 1.5).min(1.0)));
         e.pos.y = e.pos.y.max(-spot.depth(e.pos.x, e.pos.z) + 0.12);
+        let vel = e.pos.sub(e.prev).scale(1.0 / H);
+        if vel.len() > 0.02 {
+            let blend = 1.0 - (-H * 8.0).exp();
+            e.swim = e.swim.add(vel.sub(e.swim).scale(blend));
+        }
         match e.phase {
             Phase::Approach => {
                 if e.clock > 1.2 + e.species.behavior.caution * 0.006 {
@@ -915,6 +957,7 @@ impl Sim {
         line.hook(end, prev, e.kg);
         self.state = State::Fight;
         self.retrieve = Retrieve::default();
+        self.crank_pending = 0.0;
         self.hook_clock = 0.0;
         self.fish = Some(Hooked {
             species: e.species,
@@ -932,12 +975,16 @@ impl Sim {
             side: 0.0,
             wind_clock: 0.0,
             wind_active: false,
+            reel_acc: 0.0,
+            payout_acc: 0.0,
             start_angle: self.rod.angle,
             break_stress: 0.0,
             quality,
             hook_limit: self.setup.drag * (0.78 + b.hook_hold * 0.007) * quality,
             balance: Balance { at: self.now, ..Balance::default() },
             near: false,
+            swim: V3::new(e.bite_side, if e.surface_attack { -0.6 } else { -0.2 }, 0.6),
+            struggle: 0.0,
             cover: None,
             cover_clock: 0.0,
             loss: None,
@@ -973,7 +1020,7 @@ impl Sim {
         f.cover = Some(cover);
     }
 
-    fn step_fish_before(&mut self) -> f32 {
+    fn step_fish_before(&mut self, turns: f32) -> f32 {
         let p = self.line.as_ref().unwrap().end();
         {
             let f = self.fish.as_mut().unwrap();
@@ -1008,47 +1055,34 @@ impl Sim {
         let regain = if f.action == Act::Recover { b.recovery * 0.000_09 * H } else { 0.0 };
         f.energy = (f.energy - rate * H + regain).clamp(0.04, 1.0);
         let mut speed = (0.18 + b.burst * 0.009) * f.kg.powf(0.12).clamp(0.6, 1.7) * (0.22 + 0.78 * f.energy);
-        let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-        match f.action {
+        let (mut x, y, z) = match f.action {
             Act::Run => {
-                x = f.heading * 0.5;
-                z = 1.0;
                 speed *= 2.2;
+                (f.heading * 0.5, -0.22 + (f.action_clock * 3.5).sin() * 0.28, 1.0)
             }
-            Act::Turn => {
-                x = f.heading;
-                z = 0.12;
-            }
+            Act::Turn => (f.heading, (f.action_clock * 4.0).cos() * 0.35, 0.12),
             Act::Shake => {
-                x = f.heading * 0.3;
-                z = 0.12;
                 speed *= 0.45;
+                (f.heading * 0.3, (f.action_clock * 14.0).sin() * 0.45, 0.12)
             }
             Act::Dive => {
-                y = -0.7;
-                z = 0.3;
-                if let Some(c) = f.cover {
-                    x = (c.0 - p.x) * 0.25;
-                    z = (c.1 - p.z) * 0.25;
-                }
+                let (dx, dz) =
+                    if let Some(c) = f.cover { ((c.0 - p.x) * 0.25, (c.1 - p.z) * 0.25) } else { (0.0, 0.3) };
+                (dx, -0.7, dz)
             }
             Act::Jump => {
-                y = if f.action_clock < 0.3 { 1.0 } else { -0.2 };
-                x = f.heading * 0.3;
                 speed *= 1.4;
+                (f.heading * 0.3, if f.action_clock < 0.3 { 1.0 } else { -0.2 }, 0.0)
             }
             Act::Recover => {
-                if f.near {
-                    x = rod::RAIL.0 - p.x;
-                    z = rod::RAIL.1 - p.z;
-                    y = 0.18;
-                } else {
-                    x = f.heading * 0.12;
-                    z = -0.2;
-                }
                 speed *= 0.3;
+                if f.near {
+                    (rod::RAIL.0 - p.x, 0.18, rod::RAIL.1 - p.z)
+                } else {
+                    (f.heading * 0.12, (f.action_clock * 2.2).sin() * 0.18, -0.2)
+                }
             }
-        }
+        };
         let shake = if f.action == Act::Shake { (f.action_clock * 26.0).sin() } else { 0.0 };
         let struggle =
             f.heading * (0.75 + b.agility * 0.007) * if f.action == Act::Run { 1.4 } else { 1.0 } + shake * 0.6;
@@ -1061,6 +1095,20 @@ impl Sim {
         let dir = V3::new(x, y, z);
         let dir = if dir.len() > 0.001 { dir.scale(1.0 / dir.len()) } else { dir };
         let vel = p.sub(line.end_prev()).scale(1.0 / H);
+        // Smooth swimming heading from actual motion blended with intended lunge direction,
+        // so the fish turns and dives through realistic angles even while the line holds it back.
+        let visual_dir = vel.add(dir.scale(0.65));
+        if visual_dir.len() > 0.02 {
+            let blend = 1.0 - (-H * 7.5).exp();
+            f.swim = f.swim.add(visual_dir.sub(f.swim).scale(blend));
+        }
+        let thrash = match f.action {
+            Act::Shake => 24.0,
+            Act::Run | Act::Jump => 18.0,
+            Act::Dive | Act::Turn => 15.0,
+            Act::Recover => 9.0,
+        } * (0.65 + 0.55 * f.energy);
+        f.struggle += thrash * H;
         let response = 1.0 + b.agility * 0.015;
         let mut acc = dir.scale(speed).sub(vel).scale(response);
         let cap = (0.8 + b.burst * 0.028) * (0.3 + 0.7 * f.energy);
@@ -1081,26 +1129,59 @@ impl Sim {
             line.p[n].z = 1.0;
             line.prev[n].z = line.prev[n].z.max(1.0);
         }
-        // The reel winds on its own in strokes while the drag and the needle allow.
+        // The reel winds on its own in strokes while the drag and the needle allow,
+        // unless the player is paying line out with the right stick.
         if !f.wind_active {
             f.wind_active = true;
             f.wind_clock = 0.0;
         }
         let before = f.wind_clock / 0.55;
         f.wind_clock = (f.wind_clock + H).min(0.55);
-        if line.tension < drag * 0.9 && f.balance.x.abs() < 0.6 {
-            line.wind(0.38 * (smooth(0.0, 1.0, f.wind_clock / 0.55) - smooth(0.0, 1.0, before)));
+        let mut crank_motion = 0.0;
+        let mut reel_clicks = 0u32;
+        let mut payout_clicks = 0u32;
+        if turns < -1e-6 {
+            let paid_out = line.pay_out((-turns) * 0.95, 100.0);
+            f.reel_acc = 0.0;
+            if paid_out > 1e-6 {
+                f.payout_acc += -turns;
+                while f.payout_acc >= 0.5 {
+                    f.payout_acc -= 0.5;
+                    payout_clicks += 1;
+                }
+            }
+        } else {
+            if line.tension < drag * 0.9 && f.balance.x.abs() < 0.6 {
+                line.wind(0.38 * (smooth(0.0, 1.0, f.wind_clock / 0.55) - smooth(0.0, 1.0, before)));
+            }
+            if turns > 1e-6 {
+                let slip = ((line.tension - drag * 0.85) / (drag * 0.6).max(0.1)).clamp(0.0, 0.85);
+                line.wind(turns * 0.85 * (1.0 - slip));
+                f.payout_acc = 0.0;
+                f.reel_acc += turns;
+                while f.reel_acc >= 0.5 {
+                    f.reel_acc -= 0.5;
+                    reel_clicks += 1;
+                }
+                crank_motion = 0.035;
+            }
         }
         let wind = if f.wind_active { 0.04 * (std::f32::consts::PI * f.wind_clock / 0.55).sin() } else { 0.0 };
         if f.wind_clock >= 0.55 {
             f.wind_active = false;
+        }
+        for _ in 0..reel_clicks {
+            self.events.push(Event::Reel);
+        }
+        for _ in 0..payout_clicks {
+            self.events.push(Event::Drag);
         }
         let hook = if self.hook_clock < 0.5 {
             0.06 * (std::f32::consts::PI * self.hook_clock / 0.5).sin().powi(2)
         } else {
             0.0
         };
-        hook + wind
+        hook + wind + crank_motion
     }
 
     fn step_fish_after(&mut self, tip: V3) {
@@ -1241,11 +1322,11 @@ mod tests {
     }
 
     #[test]
-    fn holding_the_reel_brings_the_rig_home() {
+    fn cranking_clockwise_brings_the_rig_home() {
         let mut s = session(Spot::Wetland, 2);
         cast(&mut s, 0.6);
-        s.reel_hold = 1.0;
         for _ in 0..60 * 60 {
+            s.crank(1.5 / 60.0);
             s.update(1.0 / 60.0);
             if s.state != State::Waiting && s.state != State::Fight {
                 break;
@@ -1255,6 +1336,54 @@ mod tests {
             }
         }
         assert!(matches!(s.state, State::Retrieved | State::Landed), "{:?}", s.state);
+    }
+
+    #[test]
+    fn cranking_counter_clockwise_pays_line_out() {
+        let mut s = session(Spot::Stream, 3);
+        cast(&mut s, 0.3);
+        let before = s.line.as_ref().unwrap().paid;
+        for _ in 0..60 {
+            s.crank(-2.0 / 60.0);
+            s.update(1.0 / 60.0);
+        }
+        let after = s.line.as_ref().unwrap().paid;
+        assert!(after > before + 1.0 && after <= crate::rope::MAX_CAST, "{before} -> {after}");
+        assert!(s.events.contains(&Event::Drag), "paying out emits drag ticks");
+    }
+
+    #[test]
+    fn cranking_during_fight_winds_in_or_pays_out() {
+        // Advance until a fish is hooked, then branch into idle vs clockwise vs counter-clockwise.
+        let mut base = session(Spot::Sea, 500);
+        cast(&mut base, 0.7);
+        for _ in 0..60 * 60 {
+            base.update(1.0 / 60.0);
+            if base.state == State::Fight {
+                break;
+            }
+        }
+        assert_eq!(base.state, State::Fight, "expected a bite");
+
+        // Counter-clockwise pays line out even against auto-wind.
+        let before = base.line.as_ref().unwrap().paid;
+        base.events.clear();
+        for _ in 0..30 {
+            base.crank(-2.0 / 60.0);
+            base.update(1.0 / 60.0);
+        }
+        let after_ccw = base.line.as_ref().unwrap().paid;
+        assert!(after_ccw > before + 0.5, "ccw payout in fight: {before} -> {after_ccw}");
+
+        // Clockwise winds line back in and emits reel clicks.
+        base.events.clear();
+        for _ in 0..45 {
+            base.crank(3.0 / 60.0);
+            base.update(1.0 / 60.0);
+        }
+        let after_cw = base.line.as_ref().unwrap().paid;
+        assert!(after_cw < after_ccw - 0.5, "cw wind in fight: {after_ccw} -> {after_cw}");
+        assert!(base.events.contains(&Event::Reel));
     }
 
     #[test]

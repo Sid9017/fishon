@@ -464,6 +464,30 @@ impl Line {
         self.lambda.truncate(self.rest.len());
     }
 
+    /// Pays `amount` metres out at the guide up to `max_paid`, splicing short
+    /// spans when needed for multi-span lines. Returns the metres paid out.
+    pub fn pay_out(&mut self, amount: f32, max_paid: f32) -> f32 {
+        let add = amount.max(0.0).min((max_paid - self.paid).max(0.0));
+        if add <= 0.0 {
+            return 0.0;
+        }
+        self.paid += add;
+        self.rest[0] += add;
+        if !self.fish {
+            while self.rest[0] > 0.48 && self.p.len() < MAX_NODES {
+                let (a, b) = (self.p[0], self.p[1]);
+                let q = a.lerp(b, 0.24 / self.rest[0]);
+                let total = self.rest[0];
+                self.rest[0] = 0.24;
+                self.rest.insert(1, total - 0.24);
+                self.lambda.push(0.0);
+                self.p.insert(1, q);
+                self.prev.insert(1, q);
+            }
+        }
+        add
+    }
+
     /// Sets the single span's length directly (lifting a fish).
     pub fn set_single_span(&mut self, len: f32) {
         self.paid = len;
@@ -567,6 +591,31 @@ pub mod tests {
         assert!((line.paid - line.minimum).abs() < 1e-4);
         let total: f32 = line.rest.iter().sum();
         assert!((total - line.paid).abs() < 1e-3);
+    }
+
+    #[test]
+    fn paying_out_extends_line_and_keeps_rest_consistent() {
+        let (mut line, _) = cast(0.4, 14.0, &mut Rod::new(2.44, Power::ML, Action::RF));
+        let before = line.paid;
+        let added = line.pay_out(3.0, MAX_CAST);
+        assert!((added - 3.0).abs() < 1e-4);
+        assert!((line.paid - (before + 3.0)).abs() < 1e-4);
+        let total: f32 = line.rest.iter().sum();
+        assert!((total - line.paid).abs() < 1e-3, "rest adds up to paid");
+        assert!(line.p.len() <= MAX_NODES);
+        // Never pays past the cap.
+        line.pay_out(1000.0, MAX_CAST);
+        assert!((line.paid - MAX_CAST).abs() < 1e-4);
+        assert_eq!(line.pay_out(1.0, MAX_CAST), 0.0);
+        // Single-span hooked line also extends cleanly.
+        let end = line.end();
+        line.hook(end, end, 2.0);
+        let hooked_paid = line.paid;
+        let out = line.pay_out(2.5, 100.0);
+        assert!((out - 2.5).abs() < 1e-4);
+        assert!((line.paid - (hooked_paid + 2.5)).abs() < 1e-4);
+        assert_eq!(line.rest.len(), 1);
+        assert!((line.rest[0] - line.paid).abs() < 1e-4);
     }
 
     #[test]
