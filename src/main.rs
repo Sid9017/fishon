@@ -136,7 +136,7 @@ fn main() {
         let (w, h) = if KMS { (0, 0) } else { asked.unwrap_or((640, 480)) };
         #[cfg(target_os = "emscripten")]
         let (w, h) = browser_framebuffer();
-        ffi::InitWindow(w, h, c"钓个鱼 · Fishon".as_ptr());
+        ffi::InitWindow(w, h, c"Fishon".as_ptr());
         if !ffi::IsWindowReady() || ffi::rlGetShaderIdDefault() == 0 {
             eprintln!("fishon: the display could not be opened");
             std::process::exit(1);

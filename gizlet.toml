@@ -4,7 +4,7 @@ name = "Fishon"
 kind = "app"
 category = "game"
 subcategories = ["sports", "simulation", "casual"]
-description = "Pixel-art fishing: flick the stick to cast, keep the needle steady through the fight, and fill a fish book at the bay, a reed wetland and a mountain stream."
+description = "Pixel-art fishing: flick the left stick to cast, spin the right stick to reel in or pay out line, steady the needle through the fight, and fill a 52-species fish book across three spots."
 color = "#2C8FA8"
 license = "MIT"
 runtime = 1
@@ -17,11 +17,8 @@ screenshots = ["store/cast.png", "store/fight.png", "store/card.png", "store/pag
 en = "store/about.en.md"
 zh-CN = "store/about.zh-CN.md"
 
-[names]
-zh-CN = "钓个鱼"
-
 [descriptions]
-zh-CN = "像素风钓鱼：用摇杆甩竿抛投，搏鱼时稳住指针，在海湾、芦苇湿地和山间溪流填满你的鱼类图鉴。"
+zh-CN = "像素风钓鱼：左摇杆甩竿抛投，右摇杆顺/逆时针旋转收放鱼线，搏鱼时稳住指针，在海湾、芦苇湿地和山间溪流收集 52 种鱼类图鉴。"
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"
@@ -56,8 +53,8 @@ actions = { zh-CN = "瞄准抛投；搏鱼时稳住指针；菜单移动" }
 
 [[controls]]
 button = "a"
-action = "Hold and release to cast (or flick the stick); reel in"
-actions = { zh-CN = "按住松开抛竿（或用摇杆甩竿）；收线" }
+action = "Hold and release to cast (or flick left stick); confirm"
+actions = { zh-CN = "按住松开抛竿（或左摇杆甩竿）；确认" }
 
 [[controls]]
 button = "b"
@@ -76,13 +73,13 @@ actions = { zh-CN = "渔具店" }
 
 [[controls]]
 button = "l"
-action = "Steady the needle left; previous tab"
-actions = { zh-CN = "向左稳住指针；上一页签" }
+action = "Left stick: flick to cast; L1: steady left / prev tab"
+actions = { zh-CN = "左摇杆甩竿抛投；L1 向左稳住指针 / 上一页签" }
 
 [[controls]]
 button = "r"
-action = "Steady the needle right; next tab"
-actions = { zh-CN = "向右稳住指针；下一页签" }
+action = "Right stick: spin to reel/pay out; R1: steady / next tab"
+actions = { zh-CN = "右摇杆顺/逆时针收放线；R1 向右稳住指针 / 下一页签" }
 
 [[controls]]
 button = "start"
