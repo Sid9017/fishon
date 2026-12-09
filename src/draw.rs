@@ -9,7 +9,7 @@ use crate::proj::Camera;
 use crate::rod::POINTS;
 use crate::rope::V3;
 use crate::scene;
-use crate::sim::{Sim, State, GREEN};
+use crate::sim::{Act, Phase, Sim, State, GREEN};
 use crate::sky::Light;
 use raylib_sys::Color;
 
@@ -109,6 +109,26 @@ fn fish_scale(cam: &Camera, z: f32, cm: f32) -> f32 {
     (cam.scale(z) * cm / 100.0 / FISH_UNITS).clamp(0.08, 3.0)
 }
 
+/// Projects a 3D swimming direction at `pos` into a screen-space heading angle
+/// (radians: 0 right, -π/2 up, +π/2 down, ±π left).
+fn screen_heading(cam: &Camera, pos: V3, dir: V3) -> f32 {
+    let len = dir.len();
+    if len <= 1e-4 {
+        return std::f32::consts::PI;
+    }
+    let u = dir.scale(0.35 / len);
+    let a = cam.at(pos);
+    let b = cam.at(pos.add(u));
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if dx.hypot(dy) > 0.05 {
+        dy.atan2(dx)
+    } else if dir.x >= 0.0 {
+        0.0
+    } else {
+        std::f32::consts::PI
+    }
+}
+
 /// Lure, float, approaching fish, hooked fish, splashes.
 pub fn tackle(sim: &Sim, cam: &Camera, l: &Light, time: f32) {
     let (surface, deep) = scene::water_colors(sim.spot, l);
@@ -136,14 +156,20 @@ pub fn tackle(sim: &Sim, cam: &Camera, l: &Light, time: f32) {
             }
         }
     }
-    // The fish closing on the lure: a dark shape under the surface.
+    // The fish closing on the lure: a dark shape under the surface swimming along its 3D path.
     if let Some(e) = &sim.encounter {
         if let Some((x, y, z)) = cam.project(e.pos) {
             let s = fish_scale(cam, z, e.cm);
-            let dx = cam.at(e.pos).0 - cam.at(e.prev).0;
-            let angle = if dx > 0.0 { std::f32::consts::PI } else { 0.0 };
+            let mut heading = screen_heading(cam, e.pos, e.swim);
+            let (sway_speed, wiggle, flex_amp) = match e.phase {
+                Phase::Approach => (6.0, 0.10, 1.6),
+                Phase::Peck => (11.0, 0.22, 2.8),
+                Phase::Take => (16.0, 0.34, 4.0),
+            };
+            heading += (time * sway_speed).sin() * wiggle;
+            let flex = (time * sway_speed).sin() * flex_amp;
             let c = mix(shade(deep, 0.55), deep, (-e.pos.y / 6.0).clamp(0.0, 0.85));
-            art::shadow(e.species, x, y, s, angle, time * 6.0, c);
+            art::fish_heading(e.species, x, y, s, heading, time * sway_speed, flex, Some(c));
         }
     }
     let Some(line) = &sim.line else { return };
@@ -151,13 +177,28 @@ pub fn tackle(sim: &Sim, cam: &Camera, l: &Light, time: f32) {
     if let Some(f) = &sim.fish {
         let Some((x, y, z)) = cam.project(end) else { return };
         let s = fish_scale(cam, z, f.cm);
-        let prev = cam.at(line.end_prev());
-        let moving = x - prev.0;
-        let angle = if moving > 0.05 { std::f32::consts::PI } else { 0.0 } + (y - prev.1).clamp(-0.4, 0.4) * 0.5;
-        // The mouth is on the line: the body trails behind it.
-        let (bx, by) = (x + 23.0 * s * angle.cos(), y + 23.0 * s * angle.sin());
+        let base_heading = screen_heading(cam, end, f.swim);
+        let (heading, flex) = if sim.state == State::Lifting {
+            // Pulled upward by the mouth, thrashing side to side out of the water.
+            let h = -std::f32::consts::FRAC_PI_2 + (time * 16.0).sin() * 0.42;
+            (h, (time * 18.0).sin() * 5.5)
+        } else {
+            let (wobble, flex_amp) = match f.action {
+                Act::Shake => (0.52, 6.0),
+                Act::Jump => (0.28, 5.0),
+                Act::Turn => (0.30, 4.8),
+                Act::Run => (0.24, 4.4),
+                Act::Dive => (0.22, 4.2),
+                Act::Recover => (0.16, 2.4),
+            };
+            let osc = (f.struggle * 1.15).sin();
+            (base_heading + osc * wobble, osc * flex_amp)
+        };
+        // The mouth stays pinned to the line end; the body trails opposite `heading`.
+        let nose = art::fish_nose(f.species);
+        let (bx, by) = (x - nose * s * heading.cos(), y - nose * s * heading.sin());
         if sim.state == State::Lifting || end.y >= 0.0 {
-            art::fish(f.species, bx, by, s, angle, time * 14.0, (time * 9.0).sin() * 3.0, None);
+            art::fish_heading(f.species, bx, by, s, heading, f.struggle, flex, None);
             for i in 1..=3 {
                 let fi = i as f32;
                 gfx::line(
@@ -170,12 +211,14 @@ pub fn tackle(sim: &Sim, cam: &Camera, l: &Light, time: f32) {
             }
         } else {
             let c = mix(shade(deep, 0.6), deep, (-end.y / 6.0).clamp(0.0, 0.85));
-            art::shadow(f.species, bx, by, s, angle, time * 12.0, c);
-            if f.near && end.y > -0.3 {
-                // A wake where the back breaks the surface.
+            art::fish_heading(f.species, bx, by, s, heading, f.struggle, flex, Some(c));
+            if end.y > -0.45 && !matches!(f.action, Act::Recover) {
+                // Thrashing wake and foam flecks when fighting near the surface.
                 if let Some((wx, wy, _)) = cam.project(V3::new(end.x, 0.0, end.z)) {
-                    gfx::rect(wx - 6.0 * s, wy, 12.0 * s, 1.0, l.foam);
-                    gfx::px(wx + 8.0 * s, wy - 1.0, l.foam);
+                    let tail_x = wx - 10.0 * s * heading.cos();
+                    let jitter = (f.struggle * 1.7).sin() * 4.0 * s;
+                    gfx::rect(tail_x - 5.0 * s + jitter, wy, 10.0 * s, 1.0, l.foam);
+                    gfx::px(tail_x + 7.0 * s - jitter, wy - 1.0, l.foam);
                 }
             }
         }

@@ -19,7 +19,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 - Keep the pixel style: draw into the canvas through `src/gfx.rs` only, with hard edges and flat colours; gradients are `gfx::bands` with dithering, never smooth blends. Text uses the 12 px pixel font at whole scales, or the 5×7 glyphs for small numbers.
 - Physics runs at a fixed 120 Hz (`rod::H`). Keep the H106 numbers in `rod.rs`, `rope.rs` and `sim.rs` unless a change is deliberate and tested; a cast must stay frame-rate independent.
 - A new species needs both names, a Latin name, notes in both languages, a behaviour profile and a habitat; `fish::tests` checks the catalogue.
-- Tackle names are this game's own. Do not use real brand names.
+- Tackle uses real-world brands and model names across rods, reels, lines and lures while keeping existing item `id`s compatible with saved games.
 - After changing text, run `scripts/fonts.py` and check it reports no missing characters.
 - Regenerate the Store screenshots with `./scripts/dev.sh shots` when a screen they show changes. The icon and the cover are paintings, recorded in `ASSETS.md`; `scripts/store-art.sh` sets the cover's title.
 

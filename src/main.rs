@@ -22,6 +22,7 @@ mod gear;
 mod gfx;
 mod input;
 mod proj;
+mod reel;
 mod rod;
 mod rope;
 mod save;
@@ -333,8 +334,8 @@ fn setup_capture(app: &mut App, _c: &input::Controls) -> u32 {
     match scene.as_str() {
         "title" => step(app, &mut c, 2.0),
         "spots" => {
-            app.go(Screen::Spots);
             app.spot_sel = 1;
+            app.go(Screen::Spots);
             step(app, &mut c, 1.0);
         }
         "sea" | "wetland" | "stream" | "night" => {

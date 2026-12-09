@@ -14,7 +14,7 @@ It is a Rust port of the H106 Lua game `fishing` (h2vivi/firmwares `projects/lua
 - **Three spots**: the bay (the H106 sea, its reefs and bed), a reed wetland with lily pads, mist and fireflies, and a mountain stream whose current carries the lure back.
 - **52 species**: the 30 sea fish plus 12 wetland and 10 stream fish, each with Chinese and English names, a Latin name, a rarity, and notes.
 - **The fish book**: a grid per spot, silhouettes until caught, and a page that zooms open from its card with the fish swimming in, its records (longest, heaviest, count, first catch, a ruler against its largest size), habits (fight profile bars, distance and depth), and notes. ←/→ turns pages, ↑/↓ switches tabs, X on a catch card opens its page.
-- **Tackle**: 14 rods, 20 reels, 5 lines (a new category: strength, abrasion and stealth) and 24 lures and baits, drawn as pixel models. Names are this game's own; specifications and prices follow the H106 catalogue.
+- **Tackle**: 20 rods, 26 reels, 10 lines (strength, abrasion and stealth) and 35 lures and baits from real-world brands and models, drawn as pixel models.
 - **Time and weather**: the H106 sky stops, cloud and wind cycle through the day; fish keep their feeding hours.
 
 ## Play
@@ -22,8 +22,8 @@ It is a Rust port of the H106 Lua game `fishing` (h2vivi/firmwares `projects/lua
 | Button | Does | Default keys |
 | --- | --- | --- |
 | Left stick | Pull back, flick forward: cast; lean: aim | (a controller's stick) |
-| A | Hold for the gauge, release to cast; tap to turn the reel, hold to wind; confirm | Space, Enter, K |
-| R2 | Wind steadily | C |
+| Right stick | Rotate clockwise to reel in, counter-clockwise to pay line out (while waiting or fighting) | (a controller's stick) |
+| A | Hold for the gauge, release to cast; confirm | Space, Enter, K |
 | D-pad ←/→ | Aim; in a fight, push the needle back to the green; menus | Arrows, W A S D |
 | L1 / R1 | Push the needle left/right; previous/next tab | Q / E |
 | B | Bring the rig home; back | Backspace, J |
@@ -71,6 +71,7 @@ On the handheld the Launcher passes no environment, so the game also reads `FISH
 | `src/rod.rs` | The rod's beam model, its 65-point pose and the cast strokes (H106 `RodPhysics`, `rod_pose`, `cast_motion`) |
 | `src/rope.rs` | The fishing line: Verlet particles with tension-only XPBD constraints, water and air |
 | `src/cast.rs` | Reading a cast from the stick's flick or the A gauge |
+| `src/reel.rs` | Reading clockwise/counter-clockwise reel cranking from the right stick |
 | `src/sim.rs` | A session: states, encounters, bite, hook set, the fight and the balance needle |
 | `src/fish.rs`, `src/gear.rs` | Species and tackle catalogues |
 | `src/scene.rs`, `src/sky.rs` | The three spots and the light through the day |

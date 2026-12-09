@@ -169,6 +169,7 @@ impl Controls {
     }
 
     /// L2 (0) or R2 (1), 0..1.
+    #[allow(dead_code)]
     pub fn trigger(&self, i: usize) -> f32 {
         self.triggers[i]
     }
