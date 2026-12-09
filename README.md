@@ -45,7 +45,8 @@ Requirements: [rustup](https://rustup.rs) and CMake (raylib-sys builds a desktop
 | `./scripts/dev.sh build` | A release build |
 | `./scripts/dev.sh package [TARGET...]` | `.gzl` packages in `dist/`: Gizlet OS by default (set `GIZLET_RAYLIB_LIB` to runtime 1's `libraylib.so` folder), or `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `wasm32-unknown-emscripten` |
 | `./scripts/dev.sh web` | The web page in `dist/web` |
-| `./scripts/dev.sh shots` | Renders the Store screenshots, cover and icon into `store/` |
+| `./scripts/dev.sh shots` | Renders the Store screenshots into `store/` |
+| `scripts/store-art.sh FONT.ttf` | Renders the Store cover, `store/cover.jpg`, from `store/cover.svg` with LXGW WenKai Medium (needs resvg and ImageMagick) |
 
 `python3 scripts/fonts.py fusion-pixel-12px-proportional-zh_hans.ttf` subsets the pixel font after the text changes (needs fonttools).
 

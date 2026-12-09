@@ -5,12 +5,12 @@ kind = "app"
 category = "game"
 subcategories = ["sports", "simulation", "casual"]
 description = "Pixel-art fishing: flick the stick to cast, keep the needle steady through the fight, and fill a fish book at the bay, a reed wetland and a mountain stream."
-color = "#1E5A7A"
+color = "#2C8FA8"
 license = "MIT"
 runtime = 1
-icon = "store/icon.png"
+icon = "store/icon.jpg"
 web_play = true
-cover = "store/cover.png"
+cover = "store/cover.jpg"
 screenshots = ["store/cast.png", "store/fight.png", "store/card.png", "store/page.png", "store/tackle.png", "store/night.png"]
 
 [about]

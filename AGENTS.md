@@ -12,7 +12,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 | `./scripts/dev.sh build` | A release build |
 | `./scripts/dev.sh test` | Physics, casts, fights, catalogues, saves, input and sounds, without a window |
 | `./scripts/dev.sh package` | Writes the `.gzl` packages declared in `gizlet.toml` to `dist/` |
-| `./scripts/dev.sh shots` | Renders the Store art into `store/` |
+| `./scripts/dev.sh shots` | Renders the Store screenshots into `store/` |
 
 ## Rules for this game
 
@@ -21,7 +21,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 - A new species needs both names, a Latin name, notes in both languages, a behaviour profile and a habitat; `fish::tests` checks the catalogue.
 - Tackle names are this game's own. Do not use real brand names.
 - After changing text, run `scripts/fonts.py` and check it reports no missing characters.
-- Regenerate the Store art with `./scripts/dev.sh shots` when a screen it shows changes.
+- Regenerate the Store screenshots with `./scripts/dev.sh shots` when a screen they show changes. The icon and the cover are paintings, recorded in `ASSETS.md`; `scripts/store-art.sh` sets the cover's title.
 
 ## Gizlet rules
 

@@ -164,28 +164,6 @@ pub fn end_frame() {
     });
 }
 
-/// Writes the canvas to a PNG, each pixel `k`×`k`, cropped to `crop` (x, y, w, h in canvas pixels) if given.
-pub fn capture_crop(path: &str, k: i32, crop: Option<(i32, i32, i32, i32)>) {
-    CANVAS.with(|c| {
-        let Some(t) = *c.borrow() else { return };
-        let Ok(path) = CString::new(path) else { return };
-        let extra = (t.texture.width - W as i32) / 2;
-        unsafe {
-            let mut image = ffi::LoadImageFromTexture(t.texture);
-            ffi::ImageFlipVertical(&mut image);
-            if let Some((x, y, w, h)) = crop {
-                ffi::ImageCrop(
-                    &mut image,
-                    Rectangle { x: (x + extra) as f32, y: y as f32, width: w as f32, height: h as f32 },
-                );
-            }
-            ffi::ImageResizeNN(&mut image, image.width * k, image.height * k);
-            ffi::ExportImage(image, path.as_ptr());
-            ffi::UnloadImage(image);
-        }
-    });
-}
-
 /// Writes the canvas to a PNG, each pixel `k`×`k`.
 pub fn capture(path: &str, k: i32) {
     CANVAS.with(|c| {

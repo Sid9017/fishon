@@ -10,7 +10,7 @@
 //! - `FISHON_CHECK_TEXT=1`: print how many lines each fish note wraps to on its book page, and exit.
 //! - `FISHON_PROFILE=1`: every 3 s print the frame time and the most vertices a frame drew.
 //! - `FISHON_CAPTURE=FILE.png` with `FISHON_SCENE` (`title`, `spots`, `sea`, `wetland`,
-//!   `stream`, `cast`, `fight`, `card`, `book`, `page`, `tackle`, `night`, and the Store's `icon` and `cover`) and
+//!   `stream`, `cast`, `fight`, `card`, `book`, `page`, `tackle`, `night`, `haul`) and
 //!   `FISHON_SCALE` (pixels per canvas pixel, 2 by default): render one frame and exit.
 
 mod app;
@@ -176,7 +176,6 @@ fn main() {
     let replay = false;
     app.autopilot |= replay;
     let mut frames_left = capture.as_ref().map(|_| setup_capture(&mut app, &controls));
-    let icon = capture.is_some() && std::env::var("FISHON_SCENE").is_ok_and(|s| s == "icon");
     // Every glyph the game shows, rasterized before the first frame.
     gfx::seed(seed_text().iter().map(String::as_str));
     if env_on("FISHON_CHECK_TEXT") {
@@ -242,11 +241,7 @@ fn main() {
             (0.0, 0.0)
         };
         gfx::begin_frame(shake);
-        if icon {
-            app.draw_icon();
-        } else {
-            app.draw(&controls);
-        }
+        app.draw(&controls);
         gfx::end_frame();
         let drawn = gfx::vertices();
         if let (Some(path), Some(n)) = (&capture, &mut frames_left) {
@@ -254,14 +249,7 @@ fn main() {
             if *n == 0 {
                 let k = std::env::var("FISHON_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
                 unsafe { ffi::rlDrawRenderBatchActive() };
-                if icon {
-                    gfx::capture_crop(path, k, Some((40, 0, 240, 240)));
-                } else if app.poster {
-                    // 16:9 from the middle of the widest canvas.
-                    gfx::capture_crop(path, k, Some((-32, 8, 384, 216)));
-                } else {
-                    gfx::capture(path, k);
-                }
+                gfx::capture(path, k);
                 unsafe { ffi::EndDrawing() };
                 eprintln!("fishon: {path}: about {drawn} vertices");
                 break;
@@ -415,7 +403,6 @@ fn setup_capture(app: &mut App, _c: &input::Controls) -> u32 {
             app.shop_sel = std::env::var("FISHON_SEL").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
             step(app, &mut c, 0.5);
         }
-        "icon" => {}
         "haul" => {
             // The catch card for FISHON_FISH at its largest.
             let id = std::env::var("FISHON_FISH").unwrap_or_else(|_| "sea.seabass".into());
@@ -427,11 +414,6 @@ fn setup_capture(app: &mut App, _c: &input::Controls) -> u32 {
             app.sim.line = None;
             app.card = Some((true, false, s.value(s.max_kg)));
             step(app, &mut c, 0.4);
-        }
-        "cover" => {
-            app.poster = true;
-            step(app, &mut c, 1.0);
-            app.hour = 17.9;
         }
         other => eprintln!("fishon: unknown scene {other}"),
     }

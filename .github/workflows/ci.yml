@@ -1,8 +1,8 @@
-name: Gizlet CI
+name: Gizlet CI and Store Release
 
-# Pull requests and pushes build, test and package every target. Publishing to
-# the Gizlet Store is not wired up yet: add gizlet/.github's store-channels
-# workflow as a release job once the Store listing is ready.
+# Pull requests build and test. Every push to main publishes a development
+# release <version>-dev.<run number> to the Store's dev channel; pushing the tag
+# v<version> on main publishes the stable release. Do not add paths filters.
 
 on:
   pull_request:
@@ -165,3 +165,13 @@ jobs:
           path: dist/*.gzl
           if-no-files-found: error
           overwrite: true
+
+  release:
+    needs: packages
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))
+    permissions:
+      contents: write
+      id-token: write
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest

@@ -92,8 +92,6 @@ pub struct App {
     a_block: bool,
     pub sounds: Option<Sounds>,
     pub autopilot: bool,
-    /// Drawing the Store cover: the title's scene and logo without the menu.
-    pub poster: bool,
     auto_t: f32,
     seconds: f32,
 }
@@ -166,7 +164,6 @@ impl App {
             a_block: false,
             sounds,
             autopilot: false,
-            poster: false,
             auto_t: 0.0,
             seconds: 0.0,
         }
@@ -836,9 +833,6 @@ impl App {
         gfx::text(title, 160.0, y - 1.0, 3.0, fade(rgb(0xFFFFFF), 0.0), Align::Center);
         let sub = tr("FISHON", "钓个鱼");
         gfx::text_outline(sub, 160.0, y + 44.0, 1.0, GOLD, INK, Align::Center);
-        if self.poster {
-            return;
-        }
         let items = Self::title_items();
         let (bx, by, bw) = (110.0, 120.0, 100.0);
         gfx::bevel(bx, by, bw, 8.0 + items.len() as f32 * 18.0, fade(PANEL, 0.88), DARKWOOD);
@@ -852,31 +846,6 @@ impl App {
             gfx::text(it, 160.0, y, 1.0, if i == self.menu { DARKWOOD } else { CREAM }, Align::Center);
         }
         self.hint(&[("A", tr("确定", "Choose")), ("O", tr("切换语言", "Language"))], c);
-    }
-
-    /// The Store icon: a fish leaping by a float at sunset, in the square 40..280 of the canvas.
-    pub fn draw_icon(&self) {
-        let l = sky::light(17.8, 0.0, 1);
-        let (x, y, s) = (40.0, 0.0, 240.0);
-        gfx::bands(x, y, s, 120.0, l.sky, l.horizon, 6);
-        gfx::circle(x + 170.0, 92.0, 30.0, mix(l.horizon, l.sun, 0.35));
-        gfx::circle(x + 170.0, 92.0, 22.0, l.sun);
-        gfx::bands(x, 120.0, s, 120.0, mix(l.sea, l.horizon, 0.4), l.deep, 5);
-        for k in 0..9 {
-            let w = 30.0 - k as f32 * 2.5;
-            gfx::rect(x + 170.0 - w / 2.0, 124.0 + k as f32 * 8.0, w, 2.0, mix(l.sea, l.sun, 0.5 - k as f32 * 0.04));
-        }
-        gfx::ring(x + 64.0, 182.0, 26.0, 7.0, l.foam);
-        gfx::ring(x + 64.0, 182.0, 16.0, 4.0, mix(l.foam, l.sea, 0.3));
-        art::fish(&fish::SPECIES[11], x + 112.0, 112.0, 3.0, std::f32::consts::PI + 0.55, 1.0, -4.0, None);
-        for k in 0..7 {
-            let a = k as f32 * 0.9;
-            gfx::rect(x + 70.0 + a.cos() * 22.0, 160.0 - (a.sin().abs() * 26.0), 3.0, 3.0, rgb(0xf7ffff));
-        }
-        let bait = gear::lure("lure.seafloat").unwrap();
-        art::lure(bait, x + 196.0, 176.0, 2.6, 0.0, None);
-        gfx::rect(x + 180.0, 184.0, 32.0, 2.0, l.foam);
-        gfx::frame(x, y, s, s, 4.0, INK);
     }
 
     fn draw_spots(&self, l: &sky::Light, c: &Controls) {

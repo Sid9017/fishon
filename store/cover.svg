@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <!-- The Store cover: the painting in art/ with the title set in LXGW WenKai Medium (OFL).
+       Rendered by scripts/store-art.sh. -->
+  <defs>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#06213A" flood-opacity="0.45"/>
+    </filter>
+    <radialGradient id="shade" cx="380" cy="330" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0B3A5E" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#0B3A5E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <image href="art/cover-painting.jpg" width="1920" height="1080" preserveAspectRatio="none"/>
+  <rect width="1920" height="1080" fill="url(#shade)"/>
+  <g filter="url(#soft)" font-family="LXGW WenKai Medium, LXGW WenKai" stroke-linejoin="round">
+    <text x="104" y="300" font-size="206" fill="#FFF8E6" stroke="#0E2F4F" stroke-width="18" paint-order="stroke">钓个鱼</text>
+    <text x="112" y="414" font-size="78" letter-spacing="22" fill="#FFC64A" stroke="#0E2F4F" stroke-width="12" paint-order="stroke">FISHON</text>
+  </g>
+</svg>
