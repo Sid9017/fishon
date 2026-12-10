@@ -1,7 +1,7 @@
 [package]
 name = "fishon"
 description = "Fishon · 钓个鱼: cast with a flick of the stick and fish the sea, a wetland and a mountain stream on Gizlet handhelds."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
