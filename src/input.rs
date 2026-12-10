@@ -184,6 +184,16 @@ impl Controls {
         self.pressed(b) || DIRS.iter().position(|d| *d == b).is_some_and(|i| self.repeat[i])
     }
 
+    /// True when the player is pressing any button, tapping, moving a stick, or pulling a trigger.
+    pub fn any_activity(&self) -> bool {
+        self.cur.iter().any(|&b| b)
+            || self.taps.iter().any(|&b| b)
+            || self.sticks[0].0.hypot(self.sticks[0].1) > 0.15
+            || self.sticks[1].0.hypot(self.sticks[1].1) > 0.15
+            || self.triggers[0] > 0.15
+            || self.triggers[1] > 0.15
+    }
+
     /// The button label to show for an action, after the A/B swap.
     pub fn label(&self, b: Button) -> &'static str {
         match (b, self.swap_ab) {

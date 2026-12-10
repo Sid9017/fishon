@@ -26,6 +26,7 @@ const STOPS: [(f32, u32, u32, u32, u32); 10] = [
 
 #[derive(Clone, Copy, Debug)]
 pub struct Light {
+    #[allow(dead_code)]
     pub hour: f32,
     pub sky: Color,
     pub horizon: Color,
@@ -33,7 +34,7 @@ pub struct Light {
     pub deep: Color,
     /// White water and wave caps.
     pub foam: Color,
-    /// The sun's or moon's colour.
+    /// The sun's colour (always warm sunlit; moon uses its own silver tone).
     pub sun: Color,
     /// Multiplies land and props.
     pub tint: Color,
@@ -41,11 +42,20 @@ pub struct Light {
     pub night: f32,
     /// 0 clear … 1 overcast.
     pub cloud: f32,
-    /// The sun's (or moon's) height, -1..1, and how far across the sky, 0..1.
+    /// The sun's height (-0.4..1.0) and horizontal progress (0..1) across the sky.
     pub sun_height: f32,
     pub sun_across: f32,
+    /// The moon's height (-0.4..0.78) and horizontal progress (0..1) across the sky.
+    pub moon_height: f32,
+    pub moon_across: f32,
     /// Wind level 0–3.
     pub wind: usize,
+}
+
+/// Smoothstep `0..1` over `x` in `a..b`.
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The light at `hour` with `cloud` cover and wind level `wind`.
@@ -65,39 +75,43 @@ pub fn light(hour: f32, cloud: f32, wind: usize) -> Light {
     let night = if h < 5.0 || h >= 20.5 {
         1.0
     } else if h < 6.5 {
-        1.0 - (h - 5.0) / 1.5
+        1.0 - smoothstep(5.0, 6.5, h)
     } else if h >= 18.5 {
-        (h - 18.5) / 2.0
+        smoothstep(18.5, 20.5, h)
     } else {
         0.0
     };
     let sea = c(m(a.3, b.3));
-    let dusk = (1.0 - (h - 18.2).abs() / 1.2).max(0.0).max(1.0 - (h - 6.0).abs() / 1.0);
+    let dusk = (1.0 - (h - 18.2).abs() / 1.4).max(0.0).max(1.0 - (h - 6.0).abs() / 1.2);
     let tint = mix(mix(rgb(0xFFFFFF), rgb(0xFFC89A), dusk * 0.6), rgb(0x46507A), night * 0.85);
-    let (height, across) = if (6.0..19.0).contains(&h) {
-        let k = (h - 6.0) / 13.0;
-        ((k * std::f32::consts::PI).sin(), k)
-    } else {
-        let k = (h - 19.0).rem_euclid(24.0) / 11.0;
-        ((k * std::f32::consts::PI).sin() * 0.75, k)
-    };
+
+    // Smooth C-infinity 24-hour orbital curves: sun rises at 06:00, peaks at 12:00, sets at 18:00;
+    // moon rises at 18:30, peaks at 00:30, sets at 06:30 — genuinely crossing below the horizon
+    // with zero discontinuities, teleports, or sudden day/night morphs.
+    let sun_phase = (h - 6.0) / 24.0 * std::f32::consts::TAU;
+    let sun_height = sun_phase.sin();
+    let sun_across = 0.5 - 0.5 * sun_phase.cos();
+
+    let moon_phase = (h - 18.5) / 24.0 * std::f32::consts::TAU;
+    let moon_height = moon_phase.sin() * 0.78;
+    let moon_across = 0.5 - 0.5 * moon_phase.cos();
+
+    let sun_warmth = smoothstep(15.5, 18.5, h).max(1.0 - smoothstep(5.5, 8.2, h)).max(dusk * 0.6);
     Light {
         hour: h,
         sky: c(m(a.1, b.1)),
         horizon: c(m(a.2, b.2)),
         sea,
         deep: c(m(a.4, b.4)),
-        foam: mix(sea, if night > 0.5 { rgb(0x708d9e) } else { rgb(0xd7f2eb) }, 0.65),
-        sun: if night > 0.5 {
-            rgb(0xE8ECFF)
-        } else {
-            mix(rgb(0xFFEDB0), rgb(0xFF9B54), ((h - 16.0) / 2.0).clamp(0.0, 1.0).max(dusk * 0.6))
-        },
+        foam: mix(sea, mix(rgb(0xd7f2eb), rgb(0x708d9e), night), 0.65),
+        sun: mix(rgb(0xFFEDB0), rgb(0xFF8C42), sun_warmth),
         tint: mix(tint, grey, cloud * 0.3),
         night,
         cloud,
-        sun_height: height,
-        sun_across: across,
+        sun_height,
+        sun_across,
+        moon_height,
+        moon_across,
         wind,
     }
 }
@@ -154,9 +168,23 @@ mod tests {
         assert!(noon.night == 0.0 && night.night == 1.0);
         assert!(noon.tint.r > night.tint.r && noon.sun_height > 0.9);
         assert_eq!(noon.sky.r, 0x29);
-        for i in 0..240 {
-            let (a, b) = (light(i as f32 / 10.0, 0.0, 1), light((i + 1) as f32 / 10.0, 0.0, 1));
-            assert!((a.sky.r as i32 - b.sky.r as i32).abs() < 40, "{i}");
+        for i in 0..480 {
+            let a = light(i as f32 / 20.0, 0.0, 1);
+            let b = light(((i + 1) % 480) as f32 / 20.0, 0.0, 1);
+            let diff = |x: Color, y: Color| {
+                (x.r as i32 - y.r as i32)
+                    .abs()
+                    .max((x.g as i32 - y.g as i32).abs())
+                    .max((x.b as i32 - y.b as i32).abs())
+            };
+            assert!(diff(a.sky, b.sky) < 24, "sky jump at step {i}");
+            assert!(diff(a.horizon, b.horizon) < 24, "horizon jump at step {i}");
+            assert!(diff(a.foam, b.foam) < 20, "foam jump at step {i}");
+            assert!(diff(a.sun, b.sun) < 20, "sun jump at step {i}");
+            assert!(diff(a.tint, b.tint) < 20, "tint jump at step {i}");
+            assert!((a.night - b.night).abs() < 0.08, "night jump at step {i}");
+            assert!((a.sun_height - b.sun_height).abs() < 0.08, "sun_height jump at step {i}");
+            assert!((a.moon_height - b.moon_height).abs() < 0.08, "moon_height jump at step {i}");
         }
         assert_eq!(clock(6.55), "06:30");
         assert_eq!((wind_level(0.2), wind_level(3.0), wind_level(5.0)), (0, 2, 3));

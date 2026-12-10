@@ -30,6 +30,7 @@ mod scene;
 mod sim;
 mod sky;
 mod sound;
+mod sprites;
 mod text;
 
 use app::{App, Screen};
@@ -145,8 +146,8 @@ fn main() {
         if !KMS && !cfg!(target_os = "emscripten") && asked.is_none() && capture.is_none() {
             let m = ffi::GetCurrentMonitor();
             let (mw, mh) = (ffi::GetMonitorWidth(m), ffi::GetMonitorHeight(m));
-            let k = ((mw as f32 * 0.85 / 320.0).min(mh as f32 * 0.85 / 240.0)).floor().max(2.0) as i32;
-            let (ww, wh) = (320 * k, 240 * k);
+            let k = ((mw as f32 * 0.85 / gfx::W).min(mh as f32 * 0.85 / gfx::H)).floor().max(1.0) as i32;
+            let (ww, wh) = (gfx::W as i32 * k, gfx::H as i32 * k);
             ffi::SetWindowSize(ww, wh);
             ffi::SetWindowPosition((mw - ww) / 2, ((mh - wh) / 2).max(30));
         }
@@ -180,17 +181,17 @@ fn main() {
     // Every glyph the game shows, rasterized before the first frame.
     gfx::seed(seed_text().iter().map(String::as_str));
     if env_on("FISHON_CHECK_TEXT") {
-        // How many lines each note wraps to on the book page (288 pixels wide).
+        // How many lines each note wraps to on the book page (560 pixels wide at scale 2).
         for english in [false, true] {
             text::set_english(english);
             for s in fish::SPECIES {
-                let n = gfx::wrap(s.note(), 280.0, 1.0).len();
-                println!("{} {} {n} {}", if english { "en" } else { "zh" }, s.id, gfx::measure(s.latin, 1.0));
-                // Every fact must leave its label 6 pixels clear (12 more for the period icon).
+                let n = gfx::wrap(s.note(), 560.0, 2.0).len();
+                println!("{} {} {n} {}", if english { "en" } else { "zh" }, s.id, gfx::measure(s.latin, 2.0));
+                // Every fact must leave its label 12 pixels clear (24 more for the period icon).
                 for (label, value, icon) in app::facts(s) {
                     let used =
-                        gfx::measure(label, 1.0) + 6.0 + if icon { 12.0 } else { 0.0 } + gfx::measure(&value, 1.0);
-                    if used > 102.0 {
+                        gfx::measure(label, 2.0) + 12.0 + if icon { 24.0 } else { 0.0 } + gfx::measure(&value, 2.0);
+                    if used > 204.0 {
                         println!("OVERLAP {} {label} {value} {used}", s.id);
                     }
                 }
@@ -237,7 +238,7 @@ fn main() {
             reported = Some((app.screen, app.paused.is_some()));
         }
         let shake = if app.shake > 0.0 {
-            ((app.time * 90.0).sin() * app.shake * 3.0, (app.time * 71.0).cos() * app.shake * 2.0)
+            ((app.time * 90.0).sin() * app.shake * 6.0, (app.time * 71.0).cos() * app.shake * 4.0)
         } else {
             (0.0, 0.0)
         };
@@ -346,13 +347,13 @@ fn setup_capture(app: &mut App, _c: &input::Controls) -> u32 {
             } else {
                 app.hour = 8.5;
             }
-            app.sim.throw(cast::Throw { power: 0.8, aim: -0.1, stick: true });
+            app.sim.throw(cast::Throw { power: 0.8, aim: -0.1, roll: 0.0, stick: true, sweet: false });
             step(app, &mut c, 4.0);
         }
         "cast" => {
             app.start_fishing(scene::Spot::Sea);
             app.hour = 17.6;
-            app.sim.throw(cast::Throw { power: 1.0, aim: 0.15, stick: true });
+            app.sim.throw(cast::Throw { power: 1.0, aim: 0.15, roll: 0.2, stick: true, sweet: true });
             step(app, &mut c, 0.75);
         }
         "fight" => {
