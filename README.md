@@ -28,7 +28,7 @@ It is a Rust port of the H106 Lua game `fishing` (h2vivi/firmwares `projects/lua
 | L1 / R1 | Push the needle left/right; previous/next tab | Q / E |
 | B | Bring the rig home; back | Backspace, J |
 | X | Fish book | I |
-| Y | Tackle shop | U |
+| Y | Tackle box (swap owned gear while fishing) | U |
 | Start | Pause | P |
 | Select | Language (title screen) | O |
 
@@ -75,9 +75,9 @@ On the handheld the Launcher passes no environment, so the game also reads `FISH
 | `src/sim.rs` | A session: states, encounters, bite, hook set, the fight and the balance needle |
 | `src/fish.rs`, `src/gear.rs` | Species and tackle catalogues |
 | `src/scene.rs`, `src/sky.rs` | The three spots and the light through the day |
-| `src/art.rs`, `src/draw.rs` | Pixel art for fish, lures and tackle; the live view |
+| `src/art.rs`, `src/sprites.rs`, `src/draw.rs` | Pixel art sprite atlases for fish, lures and tackle; the live view |
 | `src/app.rs` | Screens: title, spots, fishing, fish book, tackle shop |
-| `src/gfx.rs` | The 320×240 pixel canvas, dithering, the pixel font and the H106 5×7 glyphs |
+| `src/gfx.rs` | The 640×480 pixel canvas, dithering, the pixel font and the H106 5×7 glyphs |
 | `src/input.rs`, `src/sound.rs`, `src/save.rs`, `src/text.rs` | Controls, sounds and music, progress, text |
 | `scripts/`, `web/` | Build, packaging and the web shell (adapted from gizlet/lights-on) |
 

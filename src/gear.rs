@@ -169,6 +169,7 @@ pub struct LureSpec {
     pub size_m: f32,
     pub buoyancy: Buoyancy,
     pub drag: f32,
+    #[allow(dead_code)]
     pub bill: Bill,
     /// Float-to-hook depth for baits.
     pub leader_m: f32,

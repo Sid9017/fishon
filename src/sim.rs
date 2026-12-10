@@ -285,6 +285,10 @@ pub struct Sim {
     pub aim: f32,
     /// How far the rod is loaded back while aiming, 0..1.
     pub load: f32,
+    /// Elastic spring energy stored in the blank while loading, 0..1.
+    pub elastic: f32,
+    /// Cast roll plane: -1 backhand, 0 overhead, +1 sidearm.
+    pub cast_roll: f32,
     release_angle: f32,
     splash_angle: f32,
     retrieve_end: (f32, f32),
@@ -333,6 +337,8 @@ impl Sim {
             cast_power: 0.0,
             aim: 0.0,
             load: 0.0,
+            elastic: 0.0,
+            cast_roll: 0.0,
             release_angle: rod::FORWARD,
             splash_angle: rod::FORWARD,
             retrieve_end: (rod::FORWARD, 0.0),
@@ -365,11 +371,13 @@ impl Sim {
 
     /// Back to the rod in hand with the lure hanging, keeping the rig.
     pub fn reset(&mut self) {
-        let aim = self.aim;
+        let (aim, roll) = (self.aim, self.cast_roll);
         self.rod = Rod::new(self.rig.rod.length_m(), self.rig.rod.power, self.rig.rod.action);
         self.rod.yaw = aim;
+        self.rod.cast_roll = roll;
         self.state = State::Ready;
         self.elapsed = 0.0;
+        self.elastic = 0.0;
         self.accumulator = 0.0;
         self.encounter = None;
         self.fish = None;
@@ -401,13 +409,16 @@ impl Sim {
         matches!(self.state, State::Ready | State::Retrieved | State::Aiming)
     }
 
-    /// The rod is being loaded (stick back or gauge): 0 at rest, 1 fully back.
-    pub fn set_load(&mut self, load: f32, aim: f32) {
+    /// The rod is being aimed or elastically loaded: `load` 0..1 (handle pull),
+    /// `elastic` 0..1 (stored spring flex), `aim` horizontal radians, `roll` -1..1.
+    pub fn set_load(&mut self, load: f32, elastic: f32, aim: f32, roll: f32) {
         if !self.can_cast() {
             return;
         }
         self.aim = aim;
         self.load = load;
+        self.elastic = elastic.clamp(0.0, 1.0);
+        self.cast_roll = roll.clamp(-1.0, 1.0);
         if load > 0.02 {
             if self.state != State::Aiming {
                 self.state = State::Aiming;
@@ -423,7 +434,7 @@ impl Sim {
         if !self.can_cast() {
             return;
         }
-        let aim = t.aim;
+        let (aim, roll) = (t.aim, t.roll.clamp(-1.0, 1.0));
         let loaded = if self.state == State::Aiming { self.load } else { 0.0 };
         let rod = self.rod.clone();
         self.reset();
@@ -432,9 +443,11 @@ impl Sim {
             self.rod = rod;
         }
         self.aim = aim;
+        self.cast_roll = roll;
         self.rod.yaw = aim;
+        self.rod.cast_roll = roll;
         self.cast_power = t.power.clamp(0.0, 1.0);
-        // Join the stroke where the loaded rod already is: the stick (or gauge) did the backswing.
+        // Join the stroke where the loaded rod already is: the stick (or snap) did the backswing.
         self.cast_clock = rod::loaded_start(self.rig.rod.style) * loaded;
         self.state = State::Casting;
         if loaded == 0.0 || self.rig.fly() {
@@ -600,13 +613,32 @@ impl Sim {
         if self.state == State::Landed {
             return;
         }
-        let lure_g = if self.state == State::Casting { self.rig.lure.grams } else { 0.0 };
+        let lure_g = if matches!(self.state, State::Aiming | State::Casting) { self.rig.lure.grams } else { 0.0 };
+        // While loading the backswing, the lure's inertia visibly bends the blank into a loaded spring
+        // proportional to `elastic` (peaks at the sweet spot, then relaxes if over-held).
+        let backswing_n = if self.state == State::Aiming {
+            self.elastic * (1.8 + self.rig.lure.grams * 0.14) * self.rig.rod.power.stiffness()
+        } else {
+            0.0
+        };
         let line_n =
             self.line.as_ref().map_or(0.0, |l| l.tension.min(if self.fish.is_some() { 40.0 } else { 0.7 })) + bite_load;
-        self.rod.step(Load { handle_angle: target, lure_g, line_n, drag_n: gear::beam_drag(self.rig.reel) });
+        self.rod.step(Load {
+            handle_angle: target,
+            lure_g,
+            line_n,
+            drag_n: gear::beam_drag(self.rig.reel),
+            backswing_n,
+        });
         let side = self.fish.as_ref().map_or(0.0, |f| f.side);
         self.rod.yaw +=
             (self.aim + side - self.rod.yaw).clamp(-0.8 * H, 0.8 * H) * if self.fish.is_some() { 1.0 } else { 6.0 };
+        let want_roll = if matches!(self.state, State::Ready | State::Aiming | State::Casting | State::Flight) {
+            self.cast_roll
+        } else {
+            0.0
+        };
+        self.rod.cast_roll += (want_roll - self.rod.cast_roll).clamp(-4.0 * H, 4.0 * H);
         if self.line.is_none() {
             return;
         }
@@ -658,9 +690,18 @@ impl Sim {
                 let (s, c) = self.aim.sin_cos();
                 line.set_velocity(V3::new(-0.1 * speed * c + speed * s, 4.0, speed * c + 0.1 * speed * s));
             } else {
-                // The H106 game scaled the stroke's line velocity by 0.3..1.0 with the
-                // charge; the stick's flick reaches further, to 1.7, for the larger spots.
-                line.scale_velocity(0.3 + 1.4 * power);
+                // Elastic recoil from the loaded rod catapults the lure out; sidearm and backhand
+                // casts fly flatter and lower over the water than a high vertical overhead arc.
+                line.scale_velocity(0.32 + 1.42 * power);
+                let flat = self.cast_roll.abs();
+                if flat > 0.1 {
+                    let n = line.p.len();
+                    for i in 1..n {
+                        let v = line.p[i].sub(line.prev[i]);
+                        let adjusted = V3::new(v.x, v.y * (1.0 - 0.24 * flat), v.z * (1.0 + 0.08 * flat));
+                        line.prev[i] = line.p[i].sub(adjusted);
+                    }
+                }
             }
         } else if self.state == State::Flight && self.line.as_ref().is_some_and(|l| l.landed) {
             self.state = State::Waiting;
@@ -1214,7 +1255,7 @@ impl Sim {
             f.cover_clock = 0.0;
             let mut contact = false;
             'cover: for &(cx, cz, r) in spot.cover() {
-                let top = -spot.depth(cx, cz) + 1.0;
+                let top = (-spot.depth(cx, cz) + 1.0).min(0.15);
                 for w in line.p.windows(2) {
                     let (a, b) = (w[0], w[1]);
                     if a.y.min(b.y) >= top {
@@ -1253,7 +1294,7 @@ impl Sim {
         }
         let rail = (p.x - rod::RAIL.0).hypot(p.z - rod::RAIL.1);
         let (sx, sy) = Camera::standard().at(p);
-        if rail < 0.65 && p.y > -0.18 && sy >= 214.0 && (196.0..258.0).contains(&sx) {
+        if rail < 0.65 && p.y > -0.18 && sy >= 428.0 && (392.0..516.0).contains(&sx) {
             self.state = State::Lifting;
             self.lift_clock = 0.0;
             self.lift_y = p.y;
@@ -1301,7 +1342,7 @@ mod tests {
     }
 
     fn cast(s: &mut Sim, power: f32) {
-        s.throw(Throw { power, aim: 0.0, stick: true });
+        s.throw(Throw { power, aim: 0.0, roll: 0.0, stick: true, sweet: power > 0.85 });
         for _ in 0..1200 {
             s.update(1.0 / 60.0);
             if s.state == State::Waiting {

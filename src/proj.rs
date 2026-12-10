@@ -1,14 +1,14 @@
 //! The fishing camera: the angler's eye 1.6 m over the water looking out along
-//! +z, as in the H106 game, scaled from its 448-unit board onto the 240-pixel
-//! tall canvas (the board's square sits at x 40..280 of the 320 centre column).
+//! +z, as in the H106 game, scaled from its 448-unit board onto the 480-pixel
+//! tall canvas (the board's square sits at x 80..560 of the 640 centre column).
 //! World units are metres, as in `rope`.
 
 /// The H106 board's 448 units in canvas pixels.
-const K: f32 = 240.0 / 448.0;
+const K: f32 = 480.0 / 448.0;
 pub const FOCAL: f32 = 260.0 * K;
 pub const HORIZON: f32 = 203.0 * K;
-/// The board's centre (184, plus its 36-unit scene offset), moved into the 320 column.
-pub const CENTRE: f32 = (184.0 + 36.0) * K + 40.0;
+/// The board's centre (184, plus its 36-unit scene offset), moved into the 640 column.
+pub const CENTRE: f32 = (184.0 + 36.0) * K + 80.0;
 
 use crate::rope::V3;
 

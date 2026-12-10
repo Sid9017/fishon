@@ -1,11 +1,12 @@
-//! Pixel drawing, in the H106 game's style: everything is drawn into a low
-//! resolution canvas (240 pixels tall, 320 wide on the R36S's 4:3 screen and
-//! wider on wide windows) with hard edges and flat colours, then scaled up by
-//! a whole number with nearest-neighbour sampling. Gradients are colour bands
-//! with ordered dithering between them; text is a 12 px pixel font, with the
-//! H106 game's own 5×7 glyphs for small numbers.
+//! Pixel drawing, in the H106 game's style at native R36S resolution:
+//! everything is drawn into a crisp 640×480 pixel canvas (480 pixels tall,
+//! 640 wide on the R36S's 4:3 screen and wider on wide windows) with hard
+//! edges and flat colours, then scaled up by a whole number with
+//! nearest-neighbour sampling. Gradients are colour bands with ordered
+//! dithering between them; text is a 12 px pixel font at whole scales, with
+//! the H106 game's own 5×7 glyphs for small numbers.
 //!
-//! The canvas origin is the 320-wide centre column: `edges()` says how far a
+//! The canvas origin is the 640-wide centre column: `edges()` says how far a
 //! wider canvas reaches left and right of it.
 
 use raylib_sys::{
@@ -15,13 +16,42 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 
-pub const W: f32 = 320.0;
-pub const H: f32 = 240.0;
+pub const W: f32 = 640.0;
+pub const H: f32 = 480.0;
 /// The widest canvas a wide window gets, so a cinema-shaped window doesn't show the world's edges.
-const MAX_W: i32 = 428;
+const MAX_W: i32 = 856;
 
 /// Fusion Pixel 12 px (Simplified Chinese), subset to the game's text (SIL Open Font License).
 static FONT: &[u8] = include_bytes!("../assets/fonts/FusionPixel12-subset.ttf");
+/// Noise-free pixelated scenic backdrops for the fullscreen spot-selection screen (856×480).
+static SPOT_ART: [&[u8]; 3] = [
+    include_bytes!("../assets/spots/sea.png"),
+    include_bytes!("../assets/spots/wetland.png"),
+    include_bytes!("../assets/spots/stream.png"),
+];
+/// Sky-keyed pixelated realistic landscapes for live fishing (856×480, horizon at y = 218).
+static WORLD_ART: [&[u8]; 3] = [
+    include_bytes!("../assets/world/sea.png"),
+    include_bytes!("../assets/world/wetland.png"),
+    include_bytes!("../assets/world/stream.png"),
+];
+/// Noise-free pixelated UI showcase textures: deep sea for fish + 4 bespoke tackle workshop materials.
+static UI_BG_ART: [&[u8]; 5] = [
+    include_bytes!("../assets/ui/deep_sea.png"),
+    include_bytes!("../assets/ui/rod.png"),
+    include_bytes!("../assets/ui/reel.png"),
+    include_bytes!("../assets/ui/line.png"),
+    include_bytes!("../assets/ui/lure.png"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiBg {
+    DeepSea = 0,
+    Rod = 1,
+    Reel = 2,
+    Line = 3,
+    Lure = 4,
+}
 /// The size to rasterize the font at, in raylib's terms (its line height:
 /// 1600 units with 100 units a pixel), which puts every glyph on the pixel grid
 /// of its 12-pixel em.
@@ -30,8 +60,12 @@ pub const FONT_PX: i32 = 16;
 thread_local! {
     static VERTS: Cell<usize> = const { Cell::new(0) };
     static CANVAS: RefCell<Option<RenderTexture2D>> = const { RefCell::new(None) };
-    static FRAME: Cell<Frame> = const { Cell::new(Frame { cw: 320, scale: 2.0, ox: 0.0, oy: 0.0 }) };
+    static FRAME: Cell<Frame> = const { Cell::new(Frame { cw: 640, scale: 1.0, ox: 0.0, oy: 0.0 }) };
     static PATTERNS: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
+    static SPOTS_TEX: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
+    static WORLD_TEX: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
+    static UI_BG_TEX: RefCell<Option<[Texture2D; 5]>> = const { RefCell::new(None) };
+    static GLOW_TEX: RefCell<Option<Texture2D>> = const { RefCell::new(None) };
     static ATLAS: RefCell<Option<Atlas>> = const { RefCell::new(None) };
     static RETIRED: RefCell<Vec<Texture2D>> = const { RefCell::new(Vec::new()) };
 }
@@ -47,7 +81,7 @@ pub fn vertices() -> usize {
 
 #[derive(Clone, Copy)]
 struct Frame {
-    /// The canvas's width in pixels (its height is always 240).
+    /// The canvas's width in pixels (its height is always 480).
     cw: i32,
     /// Window points per canvas pixel.
     scale: f32,
@@ -92,7 +126,7 @@ pub fn ease_back(t: f32) -> f32 {
 // ---- The canvas ---------------------------------------------------------
 
 /// The canvas's edges this frame in canvas pixels: (left, top, right, bottom).
-/// The centre column is 0..320; a wider canvas reaches below 0 and past 320.
+/// The centre column is 0..640; a wider canvas reaches below 0 and past 640.
 pub fn edges() -> (f32, f32, f32, f32) {
     let extra = (FRAME.with(|f| f.get()).cw as f32 - W) / 2.0;
     (-extra, 0.0, W + extra, H)
@@ -193,6 +227,33 @@ pub fn unload() {
             }
         }
     });
+    SPOTS_TEX.with(|s| {
+        if let Some(ts) = s.borrow_mut().take() {
+            for t in ts {
+                unsafe { ffi::UnloadTexture(t) };
+            }
+        }
+    });
+    WORLD_TEX.with(|w| {
+        if let Some(ts) = w.borrow_mut().take() {
+            for t in ts {
+                unsafe { ffi::UnloadTexture(t) };
+            }
+        }
+    });
+    UI_BG_TEX.with(|u| {
+        if let Some(ts) = u.borrow_mut().take() {
+            for t in ts {
+                unsafe { ffi::UnloadTexture(t) };
+            }
+        }
+    });
+    GLOW_TEX.with(|g| {
+        if let Some(t) = g.borrow_mut().take() {
+            unsafe { ffi::UnloadTexture(t) };
+        }
+    });
+    crate::sprites::unload();
     ATLAS.with(|a| {
         if let Some(t) = a.borrow_mut().take().and_then(|a| a.texture) {
             unsafe { ffi::UnloadTexture(t) };
@@ -224,6 +285,339 @@ pub fn unclip() {
     unsafe {
         ffi::rlDrawRenderBatchActive();
         ffi::rlDisableScissorTest();
+    }
+}
+
+fn load_png_tex(bytes: &[u8]) -> Texture2D {
+    unsafe {
+        let img = ffi::LoadImageFromMemory(c".png".as_ptr(), bytes.as_ptr(), bytes.len() as i32);
+        let tex = ffi::LoadTextureFromImage(img);
+        ffi::UnloadImage(img);
+        ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_POINT as i32);
+        tex
+    }
+}
+
+/// Loads the three pixelated spot backdrops on first use with nearest-neighbour filtering.
+fn spot_textures() -> Option<[Texture2D; 3]> {
+    SPOTS_TEX.with(|slot| {
+        if let Some(ts) = *slot.borrow() {
+            return Some(ts);
+        }
+        if !unsafe { ffi::IsWindowReady() } {
+            return None;
+        }
+        let ts = [load_png_tex(SPOT_ART[0]), load_png_tex(SPOT_ART[1]), load_png_tex(SPOT_ART[2])];
+        *slot.borrow_mut() = Some(ts);
+        Some(ts)
+    })
+}
+
+/// Loads the three sky-keyed live-fishing world backdrops on first use.
+fn world_textures() -> Option<[Texture2D; 3]> {
+    WORLD_TEX.with(|slot| {
+        if let Some(ts) = *slot.borrow() {
+            return Some(ts);
+        }
+        if !unsafe { ffi::IsWindowReady() } {
+            return None;
+        }
+        let ts = [load_png_tex(WORLD_ART[0]), load_png_tex(WORLD_ART[1]), load_png_tex(WORLD_ART[2])];
+        *slot.borrow_mut() = Some(ts);
+        Some(ts)
+    })
+}
+
+/// Draws a horizontal sub-rectangle of `tex` (in texture coordinates) onto `(dx + sx + wave, dy + sy)`.
+#[inline]
+fn blit_strip(tex: Texture2D, dx: f32, dy: f32, sx: f32, sy: f32, sw: f32, sh: f32, wave_x: f32, tint: Color) {
+    if sw <= 0.0 || sh <= 0.0 {
+        return;
+    }
+    count(4);
+    unsafe {
+        ffi::DrawTexturePro(
+            tex,
+            Rectangle { x: sx, y: sy, width: sw, height: sh },
+            Rectangle { x: (dx + sx + wave_x).round(), y: (dy + sy).round(), width: sw, height: sh },
+            Vector2 { x: 0.0, y: 0.0 },
+            0.0,
+            tint,
+        );
+    }
+}
+
+fn ui_bg_textures() -> Option<[Texture2D; 5]> {
+    UI_BG_TEX.with(|slot| {
+        if let Some(ts) = *slot.borrow() {
+            return Some(ts);
+        }
+        if !unsafe { ffi::IsWindowReady() } {
+            return None;
+        }
+        let ts = [
+            load_png_tex(UI_BG_ART[0]),
+            load_png_tex(UI_BG_ART[1]),
+            load_png_tex(UI_BG_ART[2]),
+            load_png_tex(UI_BG_ART[3]),
+            load_png_tex(UI_BG_ART[4]),
+        ];
+        *slot.borrow_mut() = Some(ts);
+        Some(ts)
+    })
+}
+
+/// Draws a noise-free pixelated UI showcase texture fitted (cover-cropped, never stretched) into `(x, y, w, h)`.
+pub fn ui_bg(kind: UiBg, x: f32, y: f32, w: f32, h: f32, tint: Color) {
+    let Some(ts) = ui_bg_textures() else { return };
+    let tex = ts[kind as usize];
+    let (tw, th) = (tex.width as f32, tex.height as f32);
+    let target_aspect = w / h.max(1.0);
+    let tex_aspect = tw / th.max(1.0);
+    let (sw, sh, sx, sy) = if tex_aspect > target_aspect {
+        let sw = th * target_aspect;
+        (sw, th, (tw - sw) * 0.5, 0.0)
+    } else {
+        let sh = tw / target_aspect;
+        (tw, sh, 0.0, (th - sh) * 0.25)
+    };
+    count(4);
+    unsafe {
+        ffi::DrawTexturePro(
+            tex,
+            Rectangle { x: sx, y: sy, width: sw, height: sh },
+            Rectangle { x: x.round(), y: y.round(), width: w.round(), height: h.round() },
+            Vector2 { x: 0.0, y: 0.0 },
+            0.0,
+            tint,
+        );
+    }
+}
+
+/// Procedural 64×64 smooth radial Gaussian glow texture (pure white RGB, smooth radial alpha)
+/// rendered with bilinear filtering for silky banding-free selection halos in 4 vertices.
+fn glow_texture() -> Option<Texture2D> {
+    GLOW_TEX.with(|slot| {
+        if let Some(t) = *slot.borrow() {
+            return Some(t);
+        }
+        if !unsafe { ffi::IsWindowReady() } {
+            return None;
+        }
+        const N: i32 = 64;
+        let mut pixels = vec![0u8; (N * N * 4) as usize];
+        let half = (N as f32 - 1.0) * 0.5;
+        for y in 0..N {
+            for x in 0..N {
+                let dx = (x as f32 - half) / half;
+                let dy = (y as f32 - half) / half;
+                let r2 = dx * dx + dy * dy;
+                let a = if r2 >= 1.0 {
+                    0.0
+                } else {
+                    (1.0 - r2).powf(2.4)
+                };
+                let idx = ((y * N + x) * 4) as usize;
+                pixels[idx] = 255;
+                pixels[idx + 1] = 255;
+                pixels[idx + 2] = 255;
+                pixels[idx + 3] = (a * 255.0).round() as u8;
+            }
+        }
+        let tex = unsafe {
+            let img = Image {
+                data: pixels.as_mut_ptr() as *mut std::ffi::c_void,
+                width: N,
+                height: N,
+                mipmaps: 1,
+                format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
+            };
+            let t = ffi::LoadTextureFromImage(img);
+            ffi::SetTextureFilter(t, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+            t
+        };
+        *slot.borrow_mut() = Some(tex);
+        Some(tex)
+    })
+}
+
+fn blit_glow(cx: f32, cy: f32, rx: f32, ry: f32, c: Color) {
+    let Some(tex) = glow_texture() else { return };
+    if c.a == 0 || rx <= 0.0 || ry <= 0.0 {
+        return;
+    }
+    count(4);
+    unsafe {
+        ffi::DrawTexturePro(
+            tex,
+            Rectangle { x: 0.0, y: 0.0, width: tex.width as f32, height: tex.height as f32 },
+            Rectangle { x: cx - rx, y: cy - ry, width: rx * 2.0, height: ry * 2.0 },
+            Vector2 { x: 0.0, y: 0.0 },
+            0.0,
+            c,
+        );
+    }
+}
+
+/// Silky smooth radial golden outer aura halo rendered behind a selected card (no rectangular borders).
+pub fn glow_halo(x: f32, y: f32, w: f32, h: f32, color: Color, time: f32) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let pulse = 0.84 + 0.16 * (time * 3.2).sin();
+    let warm = mix(color, rgb(0xff9224), 0.35);
+    let core = mix(color, rgb(0xfff6d2), 0.55);
+    // Wide diffused warm amber aura + tighter bright golden backlit halo.
+    blit_glow(cx, cy, w * 0.88, h * 0.88, fade(warm, 0.72 * pulse));
+    blit_glow(cx, cy, w * 0.72, h * 0.72, fade(core, 0.92 * pulse));
+}
+
+/// Delicate soft golden edge-light bloom around a selected card without obscuring the sprite inside.
+pub fn glow_card_rim(x: f32, y: f32, w: f32, h: f32, color: Color, time: f32) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let pulse = 0.78 + 0.22 * (time * 3.2).sin();
+    let bright = mix(color, rgb(0xfffbe0), 0.65);
+    // Gentle soft top-edge light kiss and subtle corner luminescence — never washes out the fish/gear.
+    blit_glow(cx, y + 2.0, w * 0.48, 12.0, fade(bright, 0.42 * pulse));
+    blit_glow(cx, y + h - 2.0, w * 0.44, 10.0, fade(color, 0.30 * pulse));
+    blit_glow(x + 2.0, cy, 10.0, h * 0.44, fade(color, 0.26 * pulse));
+    blit_glow(x + w - 2.0, cy, 10.0, h * 0.44, fade(color, 0.26 * pulse));
+}
+
+/// Silky horizontal elliptical spotlight halo for selected menu rows and tabs (no rectangular bars).
+pub fn glow_pill(cx: f32, cy: f32, rx: f32, ry: f32, color: Color, time: f32) {
+    let pulse = 0.84 + 0.16 * (time * 3.0).sin();
+    let outer = mix(color, rgb(0xff9426), 0.40);
+    let inner = mix(color, rgb(0xfff8dc), 0.58);
+    blit_glow(cx, cy, rx * 1.25, ry * 1.45, fade(outer, 0.52 * pulse));
+    blit_glow(cx, cy, rx * 0.96, ry * 1.05, fade(inner, 0.72 * pulse));
+    blit_glow(cx, cy, rx * 0.62, ry * 0.55, fade(rgb(0xfffce8), 0.45 * pulse));
+}
+
+/// Draws spot `index`'s 856×480 pixelated scenic backdrop with live animated water ripples
+/// masked cleanly to each scene's water region so cliffs, piers and reeds stay solid.
+pub fn spot_backdrop(index: usize, offset_x: f32, time: f32, tint: Color) {
+    let Some(ts) = spot_textures() else { return };
+    let idx = index.min(2);
+    let tex = ts[idx];
+    let dw = tex.width as f32;
+    let dh = tex.height as f32;
+    let dx = ((W - dw) / 2.0 + offset_x).round();
+    let dy = ((H - dh) / 2.0).round();
+    // Base crisp image so solid land, cliffs, dock and reeds never shimmer.
+    blit_strip(tex, dx, dy, 0.0, 0.0, dw, dh, 0.0, tint);
+
+    // Animated water strips over each scene's water basin.
+    let strip = 4.0f32;
+    match idx {
+        0 => {
+            // Sea: left ocean from y=196..328, then full lower cove y=328..480.
+            let mut y = 196.0;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - 196.0) / (dh - 196.0)).clamp(0.0, 1.0);
+                let amp = 0.8 + depth * 2.2;
+                let wave = ((y * 0.17 - time * 2.6).sin() + 0.45 * (y * 0.31 + time * 1.7).cos()) * amp;
+                let right_x = if y < 328.0 {
+                    // Follow the headland's shoreline gently from x=435 down to x=560.
+                    let t = (y - 196.0) / 132.0;
+                    430.0 + t * 130.0
+                } else {
+                    dw
+                };
+                blit_strip(tex, dx, dy, 0.0, y, right_x, h, wave, tint);
+                y += strip;
+            }
+        }
+        1 => {
+            // Wetland: tranquil reflective pond between the left/right reeds and left of the dock.
+            let mut y = 192.0;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - 192.0) / (dh - 192.0)).clamp(0.0, 1.0);
+                let amp = 0.5 + depth * 1.4;
+                let wave = ((y * 0.22 - time * 1.5).sin() + 0.5 * (y * 0.38 + time * 1.1).cos()) * amp;
+                let (x0, x1) = if y < 342.0 { (160.0, 680.0) } else { (160.0, 476.0) };
+                blit_strip(tex, dx, dy, x0, y, x1 - x0, h, wave, tint);
+                y += strip;
+            }
+        }
+        _ => {
+            // Stream: rushing mountain river widening down the valley floor.
+            let mut y = 250.0;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - 250.0) / (dh - 250.0)).clamp(0.0, 1.0);
+                let amp = 0.9 + depth * 2.4;
+                let wave = ((y * 0.24 - time * 4.2).sin() + 0.45 * (y * 0.42 - time * 2.8).cos()) * amp;
+                let x0 = 408.0 - depth * 310.0;
+                let x1 = 532.0 + depth * 150.0;
+                blit_strip(tex, dx, dy, x0.max(0.0), y, (x1.min(dw) - x0.max(0.0)).max(0.0), h, wave, tint);
+                y += strip;
+            }
+        }
+    }
+}
+
+/// Draws the sky-keyed 856×480 realistic live-fishing world backdrop aligned to `horizon` (y = 218),
+/// keeping distant terrain/trees/cliffs solid while animating organic water ripples below the waterline.
+pub fn world_backdrop(index: usize, horizon: f32, time: f32, tint: Color) {
+    let Some(ts) = world_textures() else { return };
+    let idx = index.min(2);
+    let tex = ts[idx];
+    let dw = tex.width as f32;
+    let dh = tex.height as f32;
+    let dx = ((W - dw) / 2.0).round();
+    let dy = (horizon - 218.0).round();
+
+    // Above horizon: crisp terrain, lighthouse, forest, mountains & waterfall (sky is transparent).
+    let split = 218.0f32.min(dh);
+    blit_strip(tex, dx, dy, 0.0, 0.0, dw, split, 0.0, tint);
+
+    let strip = 4.0f32;
+    match idx {
+        0 => {
+            // Sea: full ocean shimmer increasing in amplitude toward the foreground.
+            let mut y = split;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - split) / (dh - split)).clamp(0.0, 1.0);
+                let amp = 0.55 + depth * 2.3;
+                let wave = ((y * 0.16 - time * 2.5).sin() + 0.45 * (y * 0.29 + time * 1.6).cos()) * amp;
+                blit_strip(tex, dx, dy, 0.0, y, dw, h, wave, tint);
+                y += strip;
+            }
+        }
+        1 => {
+            // Wetland: calm horizontal water shimmer below the far shoreline.
+            let water_y = split + 6.0;
+            blit_strip(tex, dx, dy, 0.0, split, dw, water_y - split, 0.0, tint);
+            let mut y = water_y;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - water_y) / (dh - water_y)).clamp(0.0, 1.0);
+                let amp = 0.45 + depth * 1.5;
+                let wave = ((y * 0.21 - time * 1.4).sin() + 0.5 * (y * 0.37 + time * 1.0).cos()) * amp;
+                blit_strip(tex, dx, dy, 0.0, y, dw, h, wave, tint);
+                y += strip;
+            }
+        }
+        _ => {
+            // Stream: draw banks/stones solid first, then animate the widening river channel.
+            blit_strip(tex, dx, dy, 0.0, split, dw, dh - split, 0.0, tint);
+            let water_y = split + 16.0;
+            let mut y = water_y;
+            while y < dh {
+                let h = strip.min(dh - y);
+                let depth = ((y - water_y) / (dh - water_y)).clamp(0.0, 1.0);
+                let amp = 0.8 + depth * 2.2;
+                let wave = ((y * 0.24 - time * 4.4).sin() + 0.45 * (y * 0.41 - time * 2.9).cos()) * amp;
+                let x0 = (355.0 - depth * 315.0).max(0.0);
+                let x1 = (500.0 + depth * 315.0).min(dw);
+                blit_strip(tex, dx, dy, x0, y, (x1 - x0).max(0.0), h, wave, tint);
+                y += strip;
+            }
+        }
     }
 }
 
@@ -270,19 +664,27 @@ pub fn frame(x: f32, y: f32, w: f32, h: f32, t: f32, c: Color) {
     rect(x + w - t, y + t, t, h - 2.0 * t, c);
 }
 
-/// A panel with its corners cut by one pixel, the pixel-art rounded rectangle.
+/// A panel with its corners cut by two pixels, the pixel-art rounded rectangle.
 pub fn panel(x: f32, y: f32, w: f32, h: f32, c: Color) {
-    rect(x + 1.0, y, w - 2.0, h, c);
-    rect(x, y + 1.0, 1.0, h - 2.0, c);
-    rect(x + w - 1.0, y + 1.0, 1.0, h - 2.0, c);
+    if w >= 6.0 && h >= 6.0 {
+        rect(x + 2.0, y, w - 4.0, h, c);
+        rect(x + 1.0, y + 1.0, 1.0, h - 2.0, c);
+        rect(x + w - 2.0, y + 1.0, 1.0, h - 2.0, c);
+        rect(x, y + 2.0, 1.0, h - 4.0, c);
+        rect(x + w - 1.0, y + 2.0, 1.0, h - 4.0, c);
+    } else {
+        rect(x + 1.0, y, w - 2.0, h, c);
+        rect(x, y + 1.0, 1.0, h - 2.0, c);
+        rect(x + w - 1.0, y + 1.0, 1.0, h - 2.0, c);
+    }
 }
 
-/// A panel with a border, light top edge and dark bottom edge.
+/// A panel with a crisp border, light top bevel and dark bottom edge.
 pub fn bevel(x: f32, y: f32, w: f32, h: f32, fill: Color, border: Color) {
     panel(x, y, w, h, border);
-    panel(x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill);
-    rect(x + 2.0, y + 1.0, w - 4.0, 1.0, shade(fill, 1.18));
-    rect(x + 2.0, y + h - 2.0, w - 4.0, 1.0, shade(fill, 0.78));
+    panel(x + 2.0, y + 2.0, w - 4.0, h - 4.0, fill);
+    rect(x + 4.0, y + 2.0, w - 8.0, 2.0, shade(fill, 1.18));
+    rect(x + 4.0, y + h - 4.0, w - 8.0, 2.0, shade(fill, 0.78));
 }
 
 /// A 1-pixel aliased line through pixel centres.
@@ -356,7 +758,8 @@ pub fn tri(a: (f32, f32), b: (f32, f32), c: (f32, f32), col: Color) {
 }
 
 /// A filled simple polygon, concave allowed, by scanlines: how the H106
-/// game filled every shape. Use for small art; big convex shapes go through `poly`.
+/// game filled every shape. Consecutive rows with the same single span merge
+/// into one quad to keep vertex counts low at 640×480.
 pub fn fill(points: &[(f32, f32)], c: Color) {
     if points.len() < 3 || c.a == 0 {
         return;
@@ -364,6 +767,12 @@ pub fn fill(points: &[(f32, f32)], c: Color) {
     let lo = points.iter().map(|p| p.1).fold(f32::MAX, f32::min).ceil() as i32;
     let hi = points.iter().map(|p| p.1).fold(f32::MIN, f32::max).floor() as i32;
     let mut xs: Vec<f32> = Vec::with_capacity(8);
+    let mut run: Option<(f32, f32, i32, i32)> = None;
+    let flush = |run: &mut Option<(f32, f32, i32, i32)>| {
+        if let Some((x0, x1, y0, y1)) = run.take() {
+            rect(x0, y0 as f32, x1 - x0, (y1 - y0 + 1) as f32, c);
+        }
+    };
     for y in lo..=hi {
         let yc = y as f32 + 0.5;
         xs.clear();
@@ -374,6 +783,21 @@ pub fn fill(points: &[(f32, f32)], c: Color) {
             }
         }
         xs.sort_by(|a, b| a.total_cmp(b));
+        if xs.len() == 2 {
+            let (x0, x1) = (xs[0].round(), xs[1].round());
+            if x1 > x0 {
+                if let Some((rx0, rx1, _, ry1)) = &mut run {
+                    if *rx0 == x0 && *rx1 == x1 && *ry1 + 1 == y {
+                        *ry1 = y;
+                        continue;
+                    }
+                }
+                flush(&mut run);
+                run = Some((x0, x1, y, y));
+                continue;
+            }
+        }
+        flush(&mut run);
         for pair in xs.as_chunks::<2>().0 {
             let (x0, x1) = (pair[0].round(), pair[1].round());
             if x1 > x0 {
@@ -381,6 +805,7 @@ pub fn fill(points: &[(f32, f32)], c: Color) {
             }
         }
     }
+    flush(&mut run);
 }
 
 /// An upright ellipse in whole pixels, row by row.
@@ -521,7 +946,11 @@ pub fn bands(x: f32, y: f32, w: f32, h: f32, top: Color, bottom: Color, steps: u
     for i in 1..steps {
         let band = edges[i + 1] - edges[i];
         let above = edges[i] - edges[i - 1];
-        if above >= 4.0 && band >= 4.0 {
+        if above >= 8.0 && band >= 8.0 {
+            dither(x, edges[i] - 4.0, w, 4.0, color(i), 1);
+            dither(x, edges[i], w, 4.0, color(i - 1), 2);
+            dither(x, edges[i] + 4.0, w, 2.0, color(i - 1), 1);
+        } else if above >= 4.0 && band >= 4.0 {
             dither(x, edges[i] - 2.0, w, 2.0, color(i), 1);
             dither(x, edges[i], w, 2.0, color(i - 1), 2);
             dither(x, edges[i] + 2.0, w, 1.0, color(i - 1), 1);
@@ -734,7 +1163,8 @@ pub fn text_shadow(s: &str, x: f32, y: f32, scale: f32, color: Color, shadow: Co
 
 /// Text outlined on all sides, for labels over busy scenery.
 pub fn text_outline(s: &str, x: f32, y: f32, scale: f32, color: Color, outline: Color, align: Align) -> f32 {
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+    let d = scale.max(1.0);
+    for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d)] {
         text(s, x + dx, y + dy, scale, outline, align);
     }
     text(s, x, y, scale, color, align)
@@ -766,11 +1196,11 @@ pub fn wrap(s: &str, w: f32, scale: f32) -> Vec<String> {
     lines
 }
 
-/// Wrapped text in a box `w` wide, `line_h` apart. Returns the height used.
-pub fn paragraph(s: &str, x: f32, y: f32, w: f32, line_h: f32, color: Color) -> f32 {
-    let lines = wrap(s, w, 1.0);
+/// Wrapped text in a box `w` wide, `line_h` apart, at `scale`. Returns the height used.
+pub fn paragraph(s: &str, x: f32, y: f32, w: f32, line_h: f32, scale: f32, color: Color) -> f32 {
+    let lines = wrap(s, w, scale);
     for (i, l) in lines.iter().enumerate() {
-        text(l, x, y + i as f32 * line_h, 1.0, color, Align::Left);
+        text(l, x, y + i as f32 * line_h, scale, color, Align::Left);
     }
     lines.len() as f32 * line_h
 }

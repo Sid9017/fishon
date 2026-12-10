@@ -95,6 +95,8 @@ pub struct Load {
     pub line_n: f32,
     /// The reel's drag limit, newtons.
     pub drag_n: f32,
+    /// Elastic backswing load stored in the blank while loading a cast, newtons.
+    pub backswing_n: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +113,8 @@ pub struct Rod {
     last_speed: f32,
     /// Turned left or right about the vertical, radians (aim, and the fight's side pull).
     pub yaw: f32,
+    /// Casting roll plane: -1 backhand (tilted left), 0 overhead, +1 sidearm (tilted right).
+    pub cast_roll: f32,
     /// While fighting: the unit direction from the tip to the fish.
     pub fight_dir: Option<V3>,
     /// 0..1: how far the rod has swung over the rail to lift a fish.
@@ -177,6 +181,7 @@ impl Rod {
             angle: REST,
             last_speed: 0.0,
             yaw: 0.0,
+            cast_roll: 0.0,
             fight_dir: None,
             rail_blend: 0.0,
             segments,
@@ -194,7 +199,7 @@ impl Rod {
         self.last_speed = speed;
         let tension = 0.0f32.min(if load.drag_n > 0.0 { load.drag_n } else { 80.0 });
         let lure = load.lure_g.max(0.0) / 1000.0;
-        let force = tension + load.line_n.max(0.0) + lure * (9.81 + acc.abs() * self.length_m * 0.3);
+        let force = tension + load.line_n.max(0.0) + lure * (9.81 + acc.abs() * self.length_m * 0.3) - load.backswing_n.max(0.0);
         let raw = -force * self.length_m * self.length_m / (2.0 * self.ei);
         let eq = 1.5 * raw / (1.0 + raw.abs());
         let aa = self.omega * self.omega * (eq - self.q) - 2.0 * self.damping * self.omega * self.v - acc * 0.42;
@@ -210,6 +215,8 @@ impl Rod {
         let root = self.pivot.add(rotate(self.root_vec, ca0, sa0));
         pts[0] = root;
         let (sy, cy) = self.yaw.sin_cos();
+        let roll_rad = self.cast_roll.clamp(-1.0, 1.0) * 0.82;
+        let (sr, cr) = roll_rad.sin_cos();
         let mut last = root;
         for (i, &(seg, shape)) in self.segments.iter().enumerate() {
             let mut d = if self.fight_dir.is_some() {
@@ -219,6 +226,10 @@ impl Rod {
                 let (s, c) = a.sin_cos();
                 rotate(seg, c, s)
             };
+            if roll_rad.abs() > 1e-4 {
+                // Tilt the casting plane around +z: -1 leans left (backhand), +1 leans right (sidearm).
+                d = V3::new(d.x * cr + d.y * sr, -d.x * sr + d.y * cr, d.z);
+            }
             if self.yaw != 0.0 {
                 d = V3::new(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
             }
