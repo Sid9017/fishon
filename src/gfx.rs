@@ -1,17 +1,9 @@
-//! Pixel drawing, in the H106 game's style at native R36S resolution:
-//! everything is drawn into a crisp 640×480 pixel canvas (480 pixels tall,
-//! 640 wide on the R36S's 4:3 screen and wider on wide windows) with hard
-//! edges and flat colours, then scaled up by a whole number with
-//! nearest-neighbour sampling. Gradients are colour bands with ordered
-//! dithering between them; text is a 12 px pixel font at whole scales, with
-//! the H106 game's own 5×7 glyphs for small numbers.
-//!
-//! The canvas origin is the 640-wide centre column: `edges()` says how far a
-//! wider canvas reaches left and right of it.
+//! Draw directly at the display's resolution. The fishing camera and UI share
+//! a 640×480 coordinate system, with extra scenery on wider displays. One unit
+//! spans 1 pixel on the R36S and 1.6 pixels on the R36MAX2. Pixel art uses
+//! nearest-neighbour sampling, with ordered dithering between colour bands.
 
-use raylib_sys::{
-    self as ffi, Camera2D, Color, Font, GlyphInfo, Image, Rectangle, RenderTexture2D, Texture2D, Vector2,
-};
+use raylib_sys::{self as ffi, Camera2D, Color, Font, GlyphInfo, Image, Rectangle, Texture2D, Vector2};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -19,7 +11,7 @@ use std::ffi::CString;
 pub const W: f32 = 640.0;
 pub const H: f32 = 480.0;
 /// The widest canvas a wide window gets, so a cinema-shaped window doesn't show the world's edges.
-const MAX_W: i32 = 856;
+const MAX_W: f32 = 856.0;
 
 /// Fusion Pixel 12 px (Simplified Chinese), subset to the game's text (SIL Open Font License).
 static FONT: &[u8] = include_bytes!("../assets/fonts/FusionPixel12-subset.ttf");
@@ -59,8 +51,7 @@ pub const FONT_PX: i32 = 16;
 
 thread_local! {
     static VERTS: Cell<usize> = const { Cell::new(0) };
-    static CANVAS: RefCell<Option<RenderTexture2D>> = const { RefCell::new(None) };
-    static FRAME: Cell<Frame> = const { Cell::new(Frame { cw: 640, scale: 1.0, ox: 0.0, oy: 0.0 }) };
+    static FRAME: Cell<Frame> = Cell::new(Frame::fit(W as i32, H as i32));
     static PATTERNS: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
     static SPOTS_TEX: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
     static WORLD_TEX: RefCell<Option<[Texture2D; 3]>> = const { RefCell::new(None) };
@@ -81,12 +72,52 @@ pub fn vertices() -> usize {
 
 #[derive(Clone, Copy)]
 struct Frame {
-    /// The canvas's width in pixels (its height is always 480).
-    cw: i32,
-    /// Window points per canvas pixel.
+    /// Framebuffer dimensions, scale and origin of the 640×480 playfield in physical pixels.
+    width: i32,
+    height: i32,
     scale: f32,
     ox: f32,
     oy: f32,
+}
+
+impl Frame {
+    fn fit(width: i32, height: i32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let (w, h) = (width as f32, height as f32);
+        let scale = (w / W).min(h / H);
+        // Give the left side the odd spare pixel, so mirroring it covers the right side too.
+        let ox = ((w - W * scale).round() / 2.0).ceil();
+        Self { width, height, scale, ox, oy: ((h - H * scale) / 2.0).round() }
+    }
+
+    fn edges(self) -> (f32, f32, f32, f32) {
+        // Round outwards so pixel-snapped scenery covers even the last partial column.
+        let extra = (self.ox / self.scale).ceil().min((MAX_W - W) / 2.0);
+        (-extra, 0.0, W + extra, H)
+    }
+
+    /// Use the largest whole glyph pixels that fit the line, e.g. 3 px for
+    /// body text on the R36MAX2. Below the design size, shrink with the UI.
+    fn glyph_scale(self, k: f32) -> f32 {
+        if self.scale < 1.0 {
+            k
+        } else {
+            (k * self.scale).floor() / self.scale
+        }
+    }
+
+    fn snap(self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
+    }
+
+    /// Round shared edges once in framebuffer space. OpenGL counts rows from the bottom.
+    fn scissor(self, x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
+        let (left, top, right, bottom) = self.edges();
+        let sx = |v: f32| ((self.ox + v.clamp(left, right) * self.scale).round() as i32).clamp(0, self.width);
+        let sy = |v: f32| ((self.oy + v.clamp(top, bottom) * self.scale).round() as i32).clamp(0, self.height);
+        let (x0, y0, x1, y1) = (sx(x), sy(y), sx(x + w), sy(y + h));
+        (x0, self.height - y1, (x1 - x0).max(0), (y1 - y0).max(0))
+    }
 }
 
 pub const fn rgb(hex: u32) -> Color {
@@ -128,12 +159,13 @@ pub fn ease_back(t: f32) -> f32 {
 /// The canvas's edges this frame in canvas pixels: (left, top, right, bottom).
 /// The centre column is 0..640; a wider canvas reaches below 0 and past 640.
 pub fn edges() -> (f32, f32, f32, f32) {
-    let extra = (FRAME.with(|f| f.get()).cw as f32 - W) / 2.0;
-    (-extra, 0.0, W + extra, H)
+    FRAME.get().edges()
 }
 
-fn screen() -> (f32, f32) {
-    unsafe { (ffi::GetScreenWidth() as f32, ffi::GetScreenHeight() as f32) }
+/// BeginMode2D replaces raylib's window DPI transform. Use the physical framebuffer
+/// for both the camera and scissor, without an extra full-screen texture pass on DRM.
+pub fn size_to_window() {
+    FRAME.set(unsafe { Frame::fit(ffi::GetRenderWidth(), ffi::GetRenderHeight()) });
 }
 
 /// Sizes the canvas to the window and starts drawing into it.
@@ -144,82 +176,45 @@ pub fn begin_frame(shake: (f32, f32)) {
             unsafe { ffi::UnloadTexture(t) };
         }
     });
-    let (sw, sh) = screen();
-    let fit = (sw / W).min(sh / H);
-    // Whole-number scaling keeps every pixel the same size; below 1× the canvas just shrinks.
-    let scale = if fit >= 1.0 { fit.floor() } else { fit.max(0.05) };
-    let cw = ((sw / scale).floor() as i32).clamp(W as i32, MAX_W) & !1;
-    let frame = Frame { cw, scale, ox: ((sw - cw as f32 * scale) / 2.0).floor(), oy: ((sh - H * scale) / 2.0).floor() };
-    FRAME.with(|f| f.set(frame));
-    CANVAS.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.is_some_and(|t| t.texture.width != cw) {
-            if let Some(t) = c.take() {
-                unsafe { ffi::UnloadRenderTexture(t) };
-            }
-        }
-        if c.is_none() {
-            let t = unsafe { ffi::LoadRenderTexture(cw, H as i32) };
-            unsafe { ffi::SetTextureFilter(t.texture, ffi::TextureFilter::TEXTURE_FILTER_POINT as i32) };
-            *c = Some(t);
-        }
-        unsafe {
-            ffi::BeginTextureMode(c.unwrap());
-            ffi::ClearBackground(rgb(0x000000));
-            ffi::BeginMode2D(Camera2D {
-                offset: Vector2 { x: ((cw as f32 - W) / 2.0 + shake.0).round(), y: shake.1.round() },
-                target: Vector2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-                zoom: 1.0,
-            });
-        }
-    });
+    size_to_window();
+    let f = FRAME.get();
+    unsafe {
+        ffi::BeginDrawing();
+        ffi::ClearBackground(rgb(0x05070C));
+        ffi::BeginMode2D(Camera2D {
+            offset: Vector2 { x: f.ox + (shake.0 * f.scale).round(), y: f.oy + (shake.1 * f.scale).round() },
+            target: Vector2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+            zoom: f.scale,
+        });
+        ffi::rlEnableScissorTest();
+    }
+    unclip();
 }
 
-/// Finishes the canvas and scales it onto the window. The caller ends the drawing.
+/// Flush the camera before removing the viewport clip. The caller ends the drawing.
 pub fn end_frame() {
-    let f = FRAME.with(|f| f.get());
-    CANVAS.with(|c| {
-        let Some(t) = *c.borrow() else { return };
-        unsafe {
-            ffi::EndMode2D();
-            ffi::EndTextureMode();
-            ffi::BeginDrawing();
-            ffi::ClearBackground(rgb(0x05070C));
-            ffi::DrawTexturePro(
-                t.texture,
-                Rectangle { x: 0.0, y: 0.0, width: f.cw as f32, height: -H },
-                Rectangle { x: f.ox, y: f.oy, width: f.cw as f32 * f.scale, height: H * f.scale },
-                Vector2 { x: 0.0, y: 0.0 },
-                0.0,
-                rgb(0xFFFFFF),
-            );
-        }
-    });
+    unsafe {
+        ffi::EndMode2D();
+        ffi::rlDisableScissorTest();
+    }
 }
 
-/// Writes the canvas to a PNG, each pixel `k`×`k`.
+/// Writes the displayed frame to a PNG, each physical pixel `k`×`k`.
 pub fn capture(path: &str, k: i32) {
-    CANVAS.with(|c| {
-        let Some(t) = *c.borrow() else { return };
-        let Ok(path) = CString::new(path) else { return };
-        unsafe {
-            let mut image = ffi::LoadImageFromTexture(t.texture);
-            ffi::ImageFlipVertical(&mut image);
+    let Ok(path) = CString::new(path) else { return };
+    unsafe {
+        let mut image = ffi::LoadImageFromScreen();
+        if k > 1 {
             ffi::ImageResizeNN(&mut image, image.width * k, image.height * k);
-            ffi::ExportImage(image, path.as_ptr());
-            ffi::UnloadImage(image);
         }
-    });
+        ffi::ExportImage(image, path.as_ptr());
+        ffi::UnloadImage(image);
+    }
 }
 
-/// Releases the canvas, the patterns and the font; call before the window closes.
+/// Releases textures before the window closes.
 pub fn unload() {
-    CANVAS.with(|c| {
-        if let Some(t) = c.borrow_mut().take() {
-            unsafe { ffi::UnloadRenderTexture(t) };
-        }
-    });
     PATTERNS.with(|p| {
         if let Some(ts) = p.borrow_mut().take() {
             for t in ts {
@@ -269,23 +264,17 @@ pub fn unload() {
 /// Draws only inside the rectangle (canvas pixels) until `unclip`: for lists
 /// that scroll under bars, so nothing shows through the bars' translucency.
 pub fn clip(x: f32, y: f32, w: f32, h: f32) {
-    let f = FRAME.with(|f| f.get());
-    let ox = (f.cw as f32 - W) / 2.0;
-    let (x0, y0) = ((x + ox).round().max(0.0), y.round().max(0.0));
-    let (x1, y1) = ((x + ox + w).round().min(f.cw as f32), (y + h).round().min(H));
+    let (x, y, w, h) = FRAME.get().scissor(x, y, w, h);
     unsafe {
         ffi::rlDrawRenderBatchActive();
-        ffi::rlEnableScissorTest();
-        // The canvas is drawn top-down into a framebuffer whose rows count up from the bottom.
-        ffi::rlScissor(x0 as i32, (H - y1) as i32, (x1 - x0).max(0.0) as i32, (y1 - y0).max(0.0) as i32);
+        ffi::rlScissor(x, y, w, h);
     }
 }
 
+/// Restore the scenery bounds, keeping any letterbox bars clear.
 pub fn unclip() {
-    unsafe {
-        ffi::rlDrawRenderBatchActive();
-        ffi::rlDisableScissorTest();
-    }
+    let (left, top, right, bottom) = edges();
+    clip(left, top, right - left, bottom - top);
 }
 
 fn load_png_tex(bytes: &[u8]) -> Texture2D {
@@ -294,6 +283,7 @@ fn load_png_tex(bytes: &[u8]) -> Texture2D {
         let tex = ffi::LoadTextureFromImage(img);
         ffi::UnloadImage(img);
         ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_POINT as i32);
+        ffi::SetTextureWrap(tex, ffi::TextureWrap::TEXTURE_WRAP_CLAMP as i32);
         tex
     }
 }
@@ -334,6 +324,11 @@ fn blit_strip(tex: Texture2D, dx: f32, dy: f32, sx: f32, sy: f32, sw: f32, sh: f
     if sw <= 0.0 || sh <= 0.0 {
         return;
     }
+    // Repeat edge texels where water motion or snapping the horizon would
+    // otherwise expose the clear colour at the sides or bottom of the screen.
+    let pad = if sw == tex.width as f32 { wave_x.abs().ceil() } else { 0.0 };
+    let bottom = if sy + sh == tex.height as f32 { (-dy).max(0.0) } else { 0.0 };
+    let (sx, sw, sh) = (sx - pad, sw + 2.0 * pad, sh + bottom);
     count(4);
     unsafe {
         ffi::DrawTexturePro(
@@ -637,7 +632,11 @@ unsafe fn vert(x: f32, y: f32) {
 
 /// A rectangle snapped to whole pixels.
 pub fn rect(x: f32, y: f32, w: f32, h: f32, c: Color) {
-    let (x0, y0, x1, y1) = (x.round(), y.round(), (x + w).round(), (y + h).round());
+    rect_bounds(x.round(), y.round(), (x + w).round(), (y + h).round(), c);
+}
+
+/// Endpoints already snapped to the desired grid (art pixels or native glyph pixels).
+fn rect_bounds(x0: f32, y0: f32, x1: f32, y1: f32, c: Color) {
     if x1 <= x0 || y1 <= y0 || c.a == 0 {
         return;
     }
@@ -922,13 +921,15 @@ pub fn dither(x: f32, y: f32, w: f32, h: f32, c: Color, level: u8) {
         return;
     }
     let Some(p) = patterns() else { return };
+    // Keep the ordered pattern on a 4×4 physical grid at fractional zoom.
+    let tile = FRAME.get().scale / 4.0;
     count(4);
     unsafe {
         ffi::rlSetTexture(p[level - 1].id);
         ffi::rlBegin(ffi::RL_QUADS as i32);
         ffi::rlColor4ub(c.r, c.g, c.b, c.a);
         for (vx, vy) in [(x0, y0), (x0, y1), (x1, y1), (x1, y0)] {
-            ffi::rlTexCoord2f(vx / 4.0, vy / 4.0);
+            ffi::rlTexCoord2f(vx * tile, vy * tile);
             ffi::rlVertex2f(vx, vy);
         }
         ffi::rlEnd();
@@ -1127,14 +1128,18 @@ fn with_atlas<R>(s: &str, draw: bool, f: impl FnOnce(&Atlas) -> R) -> R {
 
 /// Width of `s` in pixels at `scale` (1 is the font's 12 px, 2 is chunky 24 px).
 pub fn measure(s: &str, scale: f32) -> f32 {
+    let scale = FRAME.get().glyph_scale(scale);
     with_atlas(s, false, |a| a.width_of(s) * scale)
 }
 
 /// Draws `s` with its top at `y`, at a whole-number `scale`. Returns its width.
 pub fn text(s: &str, x: f32, y: f32, scale: f32, color: Color, align: Align) -> f32 {
     let Ok(c) = CString::new(s) else { return 0.0 };
+    let f = FRAME.get();
+    let k = f.glyph_scale(scale);
+    let y = y + (scale - k) * FONT_PX as f32 / 2.0;
     with_atlas(s, true, |a| {
-        let w = a.width_of(s) * scale;
+        let w = a.width_of(s) * k;
         let x = match align {
             Align::Left => x,
             Align::Center => x - w / 2.0,
@@ -1145,8 +1150,8 @@ pub fn text(s: &str, x: f32, y: f32, scale: f32, color: Color, align: Align) -> 
             ffi::DrawTextEx(
                 a.font(),
                 c.as_ptr(),
-                Vector2 { x: x.round(), y: y.round() },
-                FONT_PX as f32 * scale,
+                Vector2 { x: f.snap(x), y: f.snap(y) },
+                FONT_PX as f32 * k,
                 0.0,
                 color,
             )
@@ -1157,13 +1162,14 @@ pub fn text(s: &str, x: f32, y: f32, scale: f32, color: Color, align: Align) -> 
 
 /// Text with a hard 1-pixel shadow (or outline) behind it.
 pub fn text_shadow(s: &str, x: f32, y: f32, scale: f32, color: Color, shadow: Color, align: Align) -> f32 {
-    text(s, x + scale, y + scale, scale, shadow, align);
+    let d = FRAME.get().glyph_scale(scale);
+    text(s, x + d, y + d, scale, shadow, align);
     text(s, x, y, scale, color, align)
 }
 
 /// Text outlined on all sides, for labels over busy scenery.
 pub fn text_outline(s: &str, x: f32, y: f32, scale: f32, color: Color, outline: Color, align: Align) -> f32 {
-    let d = scale.max(1.0);
+    let d = FRAME.get().glyph_scale(scale);
     for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d)] {
         text(s, x + dx, y + dy, scale, outline, align);
     }
@@ -1305,19 +1311,21 @@ pub fn tiny_width(s: &str, k: f32) -> f32 {
     if n == 0.0 {
         0.0
     } else {
-        (n * 6.0 - 1.0) * k
+        (n * 6.0 - 1.0) * FRAME.get().glyph_scale(k)
     }
 }
 
 /// Draws `s` in the H106 game's 5×7 pixel glyphs, `k` pixels per glyph pixel.
 pub fn tiny(s: &str, x: f32, y: f32, k: f32, c: Color, align: Align) -> f32 {
+    let f = FRAME.get();
     let w = tiny_width(s, k);
-    let mut x = match align {
+    let mut x = f.snap(match align {
         Align::Left => x,
         Align::Center => x - w / 2.0,
         Align::Right => x - w,
-    }
-    .round();
+    });
+    let step = f.glyph_scale(k);
+    let y = f.snap(y + (k - step) * 3.5);
     for ch in s.chars() {
         if let Some(rows) = glyph(ch) {
             for (row, bits) in rows.iter().enumerate() {
@@ -1329,14 +1337,15 @@ pub fn tiny(s: &str, x: f32, y: f32, k: f32, c: Color, align: Align) -> f32 {
                         while col < 5 && bits & (0x10 >> col) != 0 {
                             col += 1;
                         }
-                        rect(x + start as f32 * k, y + row as f32 * k, (col - start) as f32 * k, k, c);
+                        let top = y + row as f32 * step;
+                        rect_bounds(x + start as f32 * step, top, x + col as f32 * step, top + step, c);
                     } else {
                         col += 1;
                     }
                 }
             }
         }
-        x += 6.0 * k;
+        x += 6.0 * step;
     }
     w
 }
@@ -1344,6 +1353,46 @@ pub fn tiny(s: &str, x: f32, y: f32, k: f32, c: Color, align: Align) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handhelds_fill_the_panel_with_the_same_playfield() {
+        for (w, h, scale, glyph) in [(640, 480, 1.0, 2.0), (1024, 768, 1.6, 3.0), (1280, 960, 2.0, 4.0)] {
+            let f = Frame::fit(w, h);
+            assert_eq!((f.ox, f.oy, f.scale), (0.0, 0.0, scale));
+            assert_eq!(f.edges(), (0.0, 0.0, W, H));
+            assert_eq!(f.scissor(0.0, 0.0, W, H), (0, 0, w, h));
+            assert_eq!(f.glyph_scale(2.0) * scale, glyph);
+            assert_eq!(f.glyph_scale(4.0) * scale, 2.0 * glyph);
+        }
+    }
+
+    #[test]
+    fn native_clips_match_the_book_shop_and_spot_transition() {
+        let f = Frame::fit(1024, 768);
+        assert_eq!(f.scissor(0.0, 80.0, W, 340.0), (0, 96, 1024, 544));
+        assert_eq!(f.scissor(0.0, 82.0, 412.0, 372.0), (0, 42, 659, 595));
+        for split in 0..=640 {
+            let x = split as f32;
+            let left = f.scissor(0.0, 0.0, x, H);
+            let right = f.scissor(x, 0.0, W - x, H);
+            assert_eq!(left.2, right.0);
+            assert_eq!(left.2 + right.2, 1024);
+        }
+    }
+
+    #[test]
+    fn resized_windows_show_extra_scenery_only_within_the_backdrop() {
+        let viewport = |w, h| {
+            let f = Frame::fit(w, h);
+            let (left, _, right, _) = f.edges();
+            f.scissor(left, 0.0, right - left, H)
+        };
+        assert_eq!(viewport(320, 240), (0, 0, 320, 240));
+        assert_eq!(viewport(800, 800), (0, 100, 800, 600));
+        assert_eq!(viewport(1280, 720), (0, 0, 1280, 720));
+        assert_eq!(viewport(1026, 769), (0, 0, 1026, 769));
+        assert_eq!(viewport(1920, 720), (318, 0, 1284, 720));
+    }
 
     #[test]
     fn every_tiny_glyph_decodes() {

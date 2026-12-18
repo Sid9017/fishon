@@ -11,7 +11,7 @@
 //! - `FISHON_PROFILE=1`: every 3 s print the frame time and the most vertices a frame drew.
 //! - `FISHON_CAPTURE=FILE.png` with `FISHON_SCENE` (`title`, `spots`, `sea`, `wetland`,
 //!   `stream`, `cast`, `fight`, `card`, `book`, `page`, `tackle`, `night`, `haul`) and
-//!   `FISHON_SCALE` (pixels per canvas pixel, 2 by default): render one frame and exit.
+//!   `FISHON_SCALE` (PNG pixels per screen pixel, 2 by default): render one frame and exit.
 
 mod app;
 mod art;
@@ -111,12 +111,14 @@ fn main() {
     dev_env();
     let capture = std::env::var("FISHON_CAPTURE").ok();
     let asked = env_size("FISHON_WINDOW");
+    let check_text = env_on("FISHON_CHECK_TEXT");
+    let hidden = capture.is_some() || check_text;
     let mut flags = F::FLAG_VSYNC_HINT as u32;
-    if !KMS && !cfg!(target_os = "emscripten") {
-        flags |= F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
-    }
-    if capture.is_some() {
+    // Hidden checks use the requested pixel dimensions even on Retina.
+    if hidden {
         flags |= F::FLAG_WINDOW_HIDDEN as u32;
+    } else if !KMS && !cfg!(target_os = "emscripten") {
+        flags |= F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
     }
     let mut batch = unsafe {
         ffi::SetTraceLogLevel(if KMS || env_on("FISHON_TRACE") {
@@ -127,7 +129,7 @@ fn main() {
         ffi::SetConfigFlags(flags);
         // A capture never becomes the front app on a Mac.
         #[cfg(all(target_os = "macos", not(feature = "gizlet-os")))]
-        if capture.is_some() {
+        if hidden {
             unsafe extern "C" {
                 fn glfwInitHint(hint: i32, value: i32);
             }
@@ -143,7 +145,7 @@ fn main() {
             std::process::exit(1);
         }
         // Open small, then grow to a whole multiple of the canvas that fits the screen.
-        if !KMS && !cfg!(target_os = "emscripten") && asked.is_none() && capture.is_none() {
+        if !KMS && !cfg!(target_os = "emscripten") && asked.is_none() && !hidden {
             let m = ffi::GetCurrentMonitor();
             let (mw, mh) = (ffi::GetMonitorWidth(m), ffi::GetMonitorHeight(m));
             let k = ((mw as f32 * 0.85 / gfx::W).min(mh as f32 * 0.85 / gfx::H)).floor().max(1.0) as i32;
@@ -162,7 +164,7 @@ fn main() {
         batch
     };
     // Sound is a bonus: a device without audio still plays.
-    let audio = capture.is_none()
+    let audio = !hidden
         && !env_on("FISHON_MUTE")
         && unsafe {
             ffi::InitAudioDevice();
@@ -180,7 +182,8 @@ fn main() {
     let mut frames_left = capture.as_ref().map(|_| setup_capture(&mut app, &controls));
     // Every glyph the game shows, rasterized before the first frame.
     gfx::seed(seed_text().iter().map(String::as_str));
-    if env_on("FISHON_CHECK_TEXT") {
+    if check_text {
+        gfx::size_to_window();
         // How many lines each note wraps to on the book page (560 pixels wide at scale 2).
         for english in [false, true] {
             text::set_english(english);
@@ -250,7 +253,6 @@ fn main() {
             *n -= 1;
             if *n == 0 {
                 let k = std::env::var("FISHON_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
-                unsafe { ffi::rlDrawRenderBatchActive() };
                 gfx::capture(path, k);
                 unsafe { ffi::EndDrawing() };
                 eprintln!("fishon: {path}: about {drawn} vertices");

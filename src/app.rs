@@ -1143,9 +1143,10 @@ impl App {
         gfx::tiny(&count_s, 322.0, 336.0, 2.0, INK, Align::Center);
         gfx::tiny(&count_s, 320.0, 334.0, 2.0, CREAM, Align::Center);
 
-        let blurb_lines = gfx::wrap(spot.blurb(), 500.0, 2.0);
+        let blurb_lines = gfx::wrap(spot.blurb(), view_w - 32.0, 2.0);
+        let blurb_y = if blurb_lines.len() == 1 { 369.0 } else { 356.0 };
         for (idx, line) in blurb_lines.iter().take(2).enumerate() {
-            let ly = 356.0 + idx as f32 * 26.0;
+            let ly = blurb_y + idx as f32 * 26.0;
             gfx::text_outline(line, 320.0, ly, 2.0, rgb(0xf6ecd0), INK, Align::Center);
         }
 
@@ -1388,7 +1389,10 @@ impl App {
             }
         };
         gfx::text(tr("钓到了！", "Caught!"), x + 20.0, y + 10.0, 2.0, rgb(0x6a4a2a), Align::Left);
-        gfx::text(name, 320.0, y + 192.0, 4.0, rgb(0x3a2a1a), Align::Center);
+        // Fit long species names inside the same margins as the fish above.
+        let k = [4.0, 3.0].into_iter().find(|&k| gfx::measure(name, k) <= ww).unwrap_or(2.0);
+        let name_y = y + 192.0 + (4.0 - k) * gfx::FONT_PX as f32 / 2.0;
+        gfx::text(name, 320.0, name_y, k, rgb(0x3a2a1a), Align::Center);
         gfx::text(&sub, 320.0, y + 252.0, 2.0, rgb(0x6a4a2a), Align::Center);
         if let Some((new, best, value)) = self.card {
             coins_inline(value, 320.0, y + 288.0, t);

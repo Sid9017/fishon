@@ -19,6 +19,8 @@ It is a Rust port of the H106 Lua game `fishing` (h2vivi/firmwares `projects/lua
 
 ## Play
 
+The same Gizlet OS package fills the R36S (640×480) and R36MAX2 (1024×768) displays automatically. Both show the same fishing area. Wider windows reveal more scenery at the sides.
+
 | Button | Does | Default keys |
 | --- | --- | --- |
 | Left stick | Pull back, flick forward: cast; lean: aim | (a controller's stick) |
@@ -45,7 +47,7 @@ Requirements: [rustup](https://rustup.rs) and CMake (raylib-sys builds a desktop
 | `./scripts/dev.sh build` | A release build |
 | `./scripts/dev.sh package [TARGET...]` | `.gzl` packages in `dist/`: Gizlet OS by default (set `GIZLET_RAYLIB_LIB` to runtime 1's `libraylib.so` folder), or `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `wasm32-unknown-emscripten` |
 | `./scripts/dev.sh web` | The web page in `dist/web` |
-| `./scripts/dev.sh shots` | Renders the Store screenshots into `store/` |
+| `./scripts/dev.sh shots` | Renders the Store screenshots at 1024×768 into `store/` |
 | `scripts/store-art.sh FONT.ttf` | Renders the Store cover, `store/cover.jpg`, from `store/cover.svg` with LXGW WenKai Medium (needs resvg and ImageMagick) |
 
 `python3 scripts/fonts.py fusion-pixel-12px-proportional-zh_hans.ttf` subsets the pixel font after the text changes (needs fonttools).
@@ -55,12 +57,13 @@ Requirements: [rustup](https://rustup.rs) and CMake (raylib-sys builds a desktop
 | `GIZLET_SAVE_DIR` | Where progress is saved (`~/Library/Application Support/io.gizlet.fishon` on macOS, `%LOCALAPPDATA%\Fishon\saves` on Windows, `./save` elsewhere) |
 | `GIZLET_LANG=en` | Start in English (Simplified Chinese otherwise) |
 | `GIZLET_INPUT_CONFIG`, `GIZLET_SWAP_AB` | The player's keyboard and controller mapping |
-| `FISHON_WINDOW=640x480` | Window size |
+| `FISHON_WINDOW=1024x768` | Desktop window size. Handhelds always use the panel size |
 | `FISHON_AUTOPILOT=1` | The angler fishes by itself |
 | `FISHON_RICH=1` | Plenty of coins, to try the tackle |
 | `FISHON_PROFILE=1` | Every 3 s print the frame time and the most vertices a frame drew |
 | `FISHON_MUTE=1` | No sound |
-| `FISHON_CAPTURE=FILE.png`, `FISHON_SCENE`, `FISHON_SCALE` | Render one frame of a scene to a PNG and exit (see `src/main.rs`) |
+| `FISHON_CAPTURE=FILE.png`, `FISHON_SCENE`, `FISHON_SCALE` | Capture a scene and exit. Set `FISHON_SCALE=1` for the exact window pixels (default 2×) |
+| `FISHON_CHECK_TEXT=1` | Check fish book text in both languages at the requested window size |
 
 On the handheld the Launcher passes no environment, so the game also reads `FISHON_*` lines from `dev.env` in its save folder.
 
@@ -77,7 +80,7 @@ On the handheld the Launcher passes no environment, so the game also reads `FISH
 | `src/scene.rs`, `src/sky.rs` | The three spots and the light through the day |
 | `src/art.rs`, `src/sprites.rs`, `src/draw.rs` | Pixel art sprite atlases for fish, lures and tackle; the live view |
 | `src/app.rs` | Screens: title, spots, fishing, fish book, tackle shop |
-| `src/gfx.rs` | The 640×480 pixel canvas, dithering, the pixel font and the H106 5×7 glyphs |
+| `src/gfx.rs` | Native rendering and clipping in 640×480 logical coordinates, dithering, the pixel font and the H106 5×7 glyphs |
 | `src/input.rs`, `src/sound.rs`, `src/save.rs`, `src/text.rs` | Controls, sounds and music, progress, text |
 | `scripts/`, `web/` | Build, packaging and the web shell (adapted from gizlet/lights-on) |
 

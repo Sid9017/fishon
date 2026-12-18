@@ -26,7 +26,8 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 ## Gizlet rules
 
 - `gizlet.toml` describes the app for the Store and devices, as the [format specification](https://github.com/gizlet/gizlet/blob/main/docs/gizlet-toml.md) defines. Keep `id`, the package targets, and the save layout compatible with released versions.
-- Design for the R36S: a 640×480 screen, every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Confirm and back follow the Launcher's A/B setting in `GIZLET_SWAP_AB`.
+- Check the R36S (640×480), R36MAX2 (1024×768) and a wide desktop window. Render at the panel's native size with the same 640×480 logical playfield. Use `FISHON_WINDOW=1024x768 FISHON_SCALE=1` for R36MAX2 captures.
+- Keep every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Confirm and back follow the Launcher's A/B setting in `GIZLET_SWAP_AB`.
 - Read the keyboard and controllers through gizlet/device-input. Do not add a key table of the app's own, and do not read keys in the browser build.
 - Keep saves and app state under `GIZLET_SAVE_DIR`. Choose localized text from `GIZLET_LANG`.
 - Ship only code and assets the project may redistribute. Record each third-party asset in `ASSETS.md` and keep the license notices of copied code.
